@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: cost fields with a single line had a yellow frame.
+
 ## [0.2.2] - 2026-12-29
 
 - **Proper user management**: click a user to edit first name, last name, user name, e-mail and role, block the account, set a password or reset it to a one-time password that has to be replaced at the next sign-in. The list shows who signed in when.

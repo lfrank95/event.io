@@ -288,7 +288,7 @@ function openUser(u) {
           : `<form id="f-upw" class="vs usp" autocomplete="off"><h3 style="margin:0">Passwort</h3><p class="dim small" style="margin:0">Beides meldet ${esc(u.first || u.name)} auf allen Geräten ab.</p><div class="pwr"><input id="us-new" type="password" autocomplete="new-password" placeholder="Neues Passwort" aria-label="Neues Passwort"><button>Ändern</button></div><label class="mit"><input type="checkbox" id="us-must2">Muss danach ein eigenes festlegen</label><button type="button" id="us-reset" style="justify-self:start">Zurücksetzen und Einmal-Passwort anzeigen</button><div id="us-one"></div></form>`
     }${u ? `<p class="dim small" style="margin:16px 0 0">Angelegt am ${clock(u.created)}. ${u.login ? 'Zuletzt angemeldet am ' + clock(u.login) + '.' : 'Noch nie angemeldet.'}</p>` : ''}`;
   const one = (box, pw) => {
-    box.innerHTML = `<div class="one"><span>Einmal-Passwort, wird nur jetzt angezeigt:</span><code>${esc(pw)}</code><button type="button">Kopieren</button></div>`;
+    box.innerHTML = `<div class="otp"><span>Einmal-Passwort, wird nur jetzt angezeigt:</span><code>${esc(pw)}</code><button type="button">Kopieren</button></div>`;
     box.querySelector('button').onclick = () => copy(pw);
   };
   const run = async (f, st = 'us-st') => {
