@@ -23,7 +23,7 @@ def update():
     sql("""update settings set sync_config='{"caldav":{"url":"http://x/","interval":"hourly","%s":[%d]}}'""" % (('syncColumns', 1) if PAKET28 else ('excludedColumns', 2)))
     os.makedirs(f'{DIR}/web/uploads/2026/01'); open(f'{DIR}/web/uploads/2026/01/a.pdf', 'w').write('alt')
     from concurrent.futures import ThreadPoolExecutor
-    cs = list(ThreadPoolExecutor(5).map(lambda _: Client(), range(5))); check('5 gleichzeitige erste Anfragen', len(cs) == 5 and sql('select version from schema_version') == '33' and sql('select count(*) from places') == '2')
+    cs = list(ThreadPoolExecutor(5).map(lambda _: Client(), range(5))); check('5 gleichzeitige erste Anfragen', len(cs) == 5 and sql('select version from schema_version') == '34' and sql('select count(*) from places') == '2')
     c = cs[0]; s = c.state(); p = next(x for x in s['place'] if x['id'] == 7); city = next(x for x in s['place'] if x['kind'] == 'city'); name = {f['id']: f['name'] for f in s['field']}; val = {name[v['f']]: v['v'] for v in s['val'] if v['p'] == 7}
     check('Platz mit Notizen', (p['city'], p['place'], p['col']) == ('Mainz', 'Messe', 1) and p['note'].split('\n') == ['Notiz', 'Eva Klein: ruft zurueck', 'Begehung: Helm', 'Termin ohne Datum: Offen'], p['note'])
     check('Felder', val == {'Platztyp': 'Festplatz', 'Adresse': 'Weg 1, 55116 Mainz', 'Platzmiete': '450,50 €', 'Schranke': 'true', 'Strom': '63 A'}, val)

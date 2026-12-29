@@ -4,6 +4,7 @@ from stack import *
 up(); c = Client()
 one = lambda t, i: next((x for x in c.state()[t] if x['id'] == i), None)
 
+import uuid
 def werte():
     "Einheitliche Werte und Vergleich"
     p = c.place('W'); t = c.add('task', p=p, text='x', done=True)
@@ -25,6 +26,17 @@ def paket():
     check('neues Feld und Wert im selben Paket', sql(f"select value from place_values where place_id={r[0]['map']['-1']}") == 'ja')
     a = c.state()['rev']; c.ops(dict(o='add', t='task', id=-1, d=dict(p=999999, text='x'))); check('unbekannter Platz: nichts gespeichert, rev bleibt', c.state()['rev'] == a)
     q = c.place('Viele'); vorher = c.state()['rev']; list(ThreadPoolExecutor(8).map(lambda i: c.add('task', p=q, text=f'T{i}'), range(40))); s = c.state(); check('40 gleichzeitige Pakete', len([t for t in s['task'] if t['p'] == q]) == 40 and s['rev'] == vorher + 40, s['rev'] - vorher)
+
+def fassungen():
+    "Zwei Fassungen und verspaetete Aenderungen"
+    b = Client('ben'); p = c.place('F'); x = c.add('person', p=p, name='Weber', tel='1'); late = lambda who, *o: who.post('ops', {'bid': uuid.uuid4().hex, 'now': 10_000_000, 'ops': [dict(q, w=10_000_000 - 600_000) for q in o]})[1]; cl = lambda: [y for y in c.state()['clash'] if y['p'] == p]
+    c.set('person', x, tel=['1', '2']); r = late(b, dict(o='set', t='person', id=x, c=dict(tel=['1', '3'], mail=['', 'w@x.de']))); check('Erste Fassung bleibt, unstrittiges Feld kommt an', one('person', x)['tel'] == '2' and one('person', x)['mail'] == 'w@x.de' and len(r['clash']) == 1, r)
+    k = cl()[0]; check('Wer und wann', (k['a']['v'], k['a']['who'], k['b']['v'], k['b']['who']) == ('2', 'Anna', '3', 'Ben') and 590_000 < k['a']['at'] - k['b']['at'] < 620_000, k); late(b, dict(o='set', t='person', id=x, c=dict(tel=['1', '3']))); check('Dieselbe Fassung nicht doppelt', len(cl()) == 1); check('Nur der Server legt sie an', 'error' in c.ops(dict(o='add', t='clash', id=-1, d=dict(p=p)))['res'][0]); c.rm('clash', k['id']); check('Geklaert', cl() == [])
+    c.rm('person', x); check('Sofort: geloescht bleibt geloescht', b.set('person', x, tel=['2', '9']).get('gone')); late(b, dict(o='set', t='person', id=x, c=dict(tel=['2', '9']))); check('Verspaetet: kommt zurueck und fragt', one('person', x)['tel'] == '9' and [(y['f'], y['a']['v'], y['a']['who']) for y in cl()] == [('del', 'del', 'Anna')], cl()); c.rm('clash', cl()[0]['id'])
+    v = c.state()['rev']; c.set('person', x, role=['', 'Chef']); r = late(b, dict(o='del', t='person', id=x, rev=v)); check('Verspaetet loeschen, was inzwischen geaendert wurde: fragt', r['res'][0] == {'kept': 1} and one('person', x), r); r = late(b, dict(o='del', t='person', id=x, rev=c.state()['rev'])); check('Ohne Aenderung wird geloescht', r['res'][0].get('ok') and not one('person', x))
+    c.rm('place', p); late(b, dict(o='set', t='place', id=p, c=dict(at=[1, 2]))); check('Nur angesehen holt nichts zurueck', not one('place', p)); late(b, dict(o='add', t='task', id=-1, d=dict(p=p, text='Spaet'))); check('Platz kommt mit der Aufgabe zurueck', one('place', p) and len(cl()) == 2 or [y['f'] for y in cl()], cl())
+    f = c.s.post(BASE + 'api.php?action=upload_file', data=dict(p=p, key='k1'), files={'file': ('a.pdf', b'1')}, headers={'X-CSRF-Token': c.csrf}).json(); g = c.s.post(BASE + 'api.php?action=upload_file', data=dict(p=p, key='k1'), files={'file': ('a.pdf', b'1')}, headers={'X-CSRF-Token': c.csrf}).json(); check('Upload wiederholt: einmal', f == g and len([z for z in c.state()['file'] if z['p'] == p]) == 1, g)
+    j = c.s.get(BASE + 'me.php').json(); a = requests.Session(); a.trust_env = False; me = lambda u: a.get(BASE + 'me.php?u=' + u).json()['gone']; check('Ausweis fuer die Offline-Kopie nicht erratbar', me(j['tag']) is False and me('99.' + 'a' * 24) is False)
 
 def loeschen():
     "Loeschen und Zurueckholen"
@@ -74,4 +86,4 @@ def kategorien():
     f = c.field('Strom'); m = c.add('mark', p=p, f=f, k='pay', date='2027-01-02'); check('Bezahlt', one('mark', m) == dict(id=m, p=p, f=f, k='pay', date='2027-01-02', back='')); check('Kaution zurueck', c.set('mark', m, back=['', '2027-02-01']).get('ok')); check('fremdes Feld', c.ops(dict(o='add', t='mark', id=-1, d=dict(p=p, f=99999, k='pay')))['res'][0].get('gone') == 1)
     c.rm('mark', m); c.set('event', e, done=[0, 1]); j = [x['text'] for x in c.get(f'journal&place={p}')[1]['entries']]; check('Verlauf', j[:2] == ['Termin „Z“ am 01.01.2027 erledigt', 'Strom wieder offen'] and 'Strom: Kaution zurück' in j and 'Strom bezahlt' in j, j)
 
-run([werte, paket, kategorien, loeschen, dateien, verlauf, einstellungen, anmeldung])
+run([werte, paket, kategorien, fassungen, loeschen, dateien, verlauf, einstellungen, anmeldung])

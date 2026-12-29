@@ -107,11 +107,14 @@ function do_login(string $username, string $password, bool $rememberMe = false):
     return true;
 }
 
+// Ausweis fuer die Offline-Kopie: damit fragt ein abgemeldeter Browser, ob es seinen Benutzer noch gibt, ohne dass andere Namen ausprobieren koennen
+function user_tag(int $id): string { return $id . '.' . substr(hash_hmac('sha256', "offline:$id", app_secret()), 0, 24); }
+
 // Was der Browser ueber den angemeldeten Benutzer wissen muss
 function session_info(): array
 {
     $st = db()->prepare('SELECT first_name, last_name, email, must_change FROM users WHERE id = ?'); $st->execute([$_SESSION['user_id']]); $u = $st->fetch();
-    return ['username' => $_SESSION['username'], 'role' => $_SESSION['role'], 'fullName' => $_SESSION['full_name'], 'first' => $u['first_name'], 'last' => $u['last_name'], 'email' => $u['email'], 'mustChange' => (bool)$u['must_change'], 'csrf' => $_SESSION['csrf_token']];
+    return ['username' => $_SESSION['username'], 'role' => $_SESSION['role'], 'fullName' => $_SESSION['full_name'], 'first' => $u['first_name'], 'last' => $u['last_name'], 'email' => $u['email'], 'mustChange' => (bool)$u['must_change'], 'csrf' => $_SESSION['csrf_token'], 'tag' => user_tag((int)$_SESSION['user_id'])];
 }
 
 function no_users_yet(): bool { return !db()->query('SELECT 1 FROM users LIMIT 1')->fetchColumn(); }

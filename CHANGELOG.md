@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0] - 2026-12-29
+
+- **Works without the server.** Install event.org from the browser as an app (needs HTTPS). It starts from the device, shows the last known state and accepts changes, new places and file uploads offline. Everything is sent once the server is back, even if the app was closed in between.
+- **Files on the device**: files of places in "Zugesagt" are taken along automatically; choose other columns in the settings or keep single places offline.
+- **Two versions instead of overwriting**: if two people change the same field, both versions stay on the card with name and time until someone picks one. The same applies when one person deletes something another one has changed offline. Places with open decisions are marked on the board and counted in the header.
+- Signing out or blocking a user removes the copy from the device. Mail and DAV credentials are never stored there.
+- Uploads continue after a lost connection.
+
 ## [0.3.0] - 2026-12-29
 
 A place now opens with an **overview** for looking things up; the familiar form is one animated click away under "Bearbeiten".

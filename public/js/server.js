@@ -48,7 +48,11 @@ function askLogin(setup) {
           $('li-pass').select();
           return;
         }
-        if (again && j.username !== me.username) return location.reload();
+        LS.set('offline', LS.get('offline', null) ?? $('li-rem').checked);
+        if (again && j.username !== me.username) {
+          await wipe();
+          return location.reload();
+        }
         me = j;
         $('li-pass').value = '';
         loginWait = null;
@@ -168,6 +172,7 @@ const SERVER_SETS = {
     true,
     () => davStatus(),
   ],
+  offline: ['Handy und Offline', 'App installieren, Daten mitnehmen', () => offlineHtml(), false, () => offlineInfo()],
   mail: [
     'Serienmail',
     'Versand und Vorlage',
@@ -432,6 +437,7 @@ async function serverAct(b) {
     else if (a === 'logout') {
       await call('logout', {});
       ready = false;
+      await wipe();
       location.reload();
     } else if (a === 'user') openUser(u);
     else if (a === 'kick') {

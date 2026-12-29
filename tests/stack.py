@@ -29,6 +29,7 @@ def sql(q, db='kanban'):
     return r.stdout.strip()
 
 def ws_start(): start('ws', ['node', f'{ROOT}/ws/server.js']); wait_port(3001)
+def php_start(): start('php', ['php', '-d', f'session.save_path={DIR}/sess', '-d', f'error_log={DIR}/php-error.log', '-S', '127.0.0.1:8801', '-t', f'{DIR}/web']); wait_port(8801)
 def worker_start(): start('sync', ['php', f'{DIR}/web/sync_worker.php'])
 
 def up(schema=None):
@@ -46,7 +47,7 @@ def up(schema=None):
     subprocess.run(['mariadb', '-S', f'{DIR}/m.sock', '-uroot', 'kanban'], stdin=open(schema or f'{ROOT}/db/schema.sql'), check=True)
     h = subprocess.run(['php', '-r', 'echo password_hash("passwort1",PASSWORD_DEFAULT);'], capture_output=True, text=True).stdout
     sql(f"INSERT INTO users(username,full_name,password_hash,role) VALUES('anna','Anna','{h}','admin'),('ben','Ben','{h}','user'); INSERT INTO columns_tbl(title,position,color) VALUES('Angefragt',0,'#4a5568'),('Zugesagt',1,'#1f7a5c')")
-    start('php', ['php', '-d', f'session.save_path={DIR}/sess', '-d', f'error_log={DIR}/php-error.log', '-S', '127.0.0.1:8801', '-t', f'{DIR}/web'])
+    php_start()
     start('proxy', ['node', f'{ROOT}/tests/proxy.js'])
     start('dav', ['radicale', '--server-hosts', '127.0.0.1:5232', '--auth-type', 'none', '--storage-filesystem-folder', f'{DIR}/rad'])
     ws_start()

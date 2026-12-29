@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 // Automatische Datenbank-Anpassungen. Laeuft bei jedem Verbindungsaufbau (eine kleine Abfrage) und hebt aeltere
 // Datenbanken selbststaendig auf den aktuellen Stand - keine Handarbeit noetig. Alle Schritte sind wiederholbar.
-const SCHEMA_VERSION = 33;
+const SCHEMA_VERSION = 34;
 require_once __DIR__ . '/defaults.php';
 
 function ensure_schema(PDO $pdo): void
@@ -21,6 +21,7 @@ function ensure_schema(PDO $pdo): void
         schema_31_tables($pdo);
         schema_32_tables($pdo);
         schema_33_tables($pdo);
+        schema_34_tables($pdo);
         $pdo->beginTransaction();
         try { if ($v < 30) schema_30_data($pdo); if ($v < 31) schema_31_data($pdo); schema_32_data($pdo); if ($v < 33) schema_33_data($pdo); $pdo->exec('DELETE FROM schema_version'); $pdo->exec('INSERT INTO schema_version (version) VALUES (' . SCHEMA_VERSION . ')'); $pdo->commit(); }
         catch (Throwable $e) { if ($pdo->inTransaction()) $pdo->rollBack(); throw $e; }
@@ -220,4 +221,13 @@ function schema_33_data(PDO $pdo): void
         foreach (DEFAULT_CATS as $c) $ins->execute($c);
     }
     if (!$pdo->query("SELECT 1 FROM terms WHERE term = 'ausgefüllt' LIMIT 1")->fetchColumn()) $pdo->exec("INSERT INTO terms (term, places, color) VALUES ('ausgefüllt', '[\"tags\"]', 'dat')");
+}
+
+// ---------- 0.4.0: wer hat welches Feld zuletzt geaendert, und zwei Fassungen, zwischen denen noch jemand entscheiden muss ----------
+function schema_34_tables(PDO $pdo): void
+{
+    // at = wann es eingetippt wurde (Millisekunden), auch wenn es offline geschah und erst spaeter ankam; rev = wann es hier ankam
+    $pdo->exec("CREATE TABLE IF NOT EXISTS edits (t VARCHAR(10) NOT NULL, item_id INT NOT NULL, field VARCHAR(20) NOT NULL, place_id INT NOT NULL, who VARCHAR(170) NOT NULL, at BIGINT NOT NULL, rev BIGINT NOT NULL, PRIMARY KEY (t, item_id, field), INDEX idx_ed_place (place_id, rev)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    // field: Name des Feldes, 'v12' = Wert im Feld 12, 'del' = einer hat geloescht, der andere geaendert. cur/other: {v, who, at}
+    $pdo->exec("CREATE TABLE IF NOT EXISTS clashes (id INT AUTO_INCREMENT PRIMARY KEY, place_id INT NOT NULL, FOREIGN KEY (place_id) REFERENCES places(id) ON DELETE CASCADE, item_type VARCHAR(10) NOT NULL, item_id INT NOT NULL, field VARCHAR(20) NOT NULL, cur MEDIUMTEXT NOT NULL, other MEDIUMTEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, deleted_at DATETIME NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 }

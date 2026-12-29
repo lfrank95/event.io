@@ -97,7 +97,7 @@ try {
         case 'ops':
             if ($method !== 'POST') json_error('Methode nicht erlaubt.', 405);
             $body = read_json_body();
-            json_ok(apply_batch($pdo, (string)($body['bid'] ?? ''), (array)($body['ops'] ?? []), display_name()));
+            json_ok(apply_batch($pdo, (string)($body['bid'] ?? ''), (array)($body['ops'] ?? []), display_name(), (float)($body['now'] ?? 0)));
             break;
 
         case 'journal':

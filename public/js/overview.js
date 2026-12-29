@@ -306,7 +306,7 @@ function drawOv() {
    }
    <div class="os">${infoF.length ? `<h3 id="pay">Platz und Kosten <span>Haken heißt bezahlt</span></h3><ul class="kv">${infoF.map(({ f, p }) => `<li class="${isP(f.name) ? 'pd' : ''}" data-go="fields" data-gid="${esc(f.name)}"><span class="k">${esc(f.name)}</span><span class="v">${esc(p.txt || (p.when && !RENT.test(f.name) ? '' : p.when)) || ''}${p.when && !RENT.test(f.name) ? `<small>${esc(p.when)}</small>` : ''}${isP(f.name) ? `<span class="kc">${bdg((p.sum ? 'bezahlt' : 'hinterlegt') + ' ' + dsh(isP(f.name).date).slice(3), 'ok')}${p.dep ? `<button data-back="${esc(f.name)}" class="bk ${isP(f.name).back ? 'on' : ''}">${isP(f.name).back ? '✓ Kaution zurück ' + dsh(isP(f.name).back).slice(3) : 'Kaution zurück?'}</button>` : ''}</span>` : ''}</span><span class="p">${p.sum ? e0(p.sum) : p.dep ? e0(p.dep) : ''}${p.sum && p.dep ? `<small>+ ${e0(p.dep)} Kaution</small>` : !p.sum && p.dep && !/kaution/i.test(f.name) ? '<small>Kaution</small>' : ''}${p.run ? `<small>${esc(p.run)}</small>` : ''}</span>${p.sum || p.dep || p.run ? `<button class="flat chk ${isP(f.name) ? 'on' : ''}" data-pay="${esc(f.name)}" aria-pressed="${!!isP(f.name)}" aria-label="${esc(f.name)} bezahlt" title="Bezahlt">${isP(f.name) ? IC.on : IC.box}</button>` : '<span></span>'}</li>`).join('')}${sum && !flt ? `<li class="sum"><span class="k">Zusammen</span><span class="v"></span><span class="p">${e0(sum)}<small>${openS && openS < sum ? `noch ${e0(openS)} offen` : openS ? 'noch nichts bezahlt' : 'alles bezahlt'}</small>${dep ? `<small>+ ${e0(dep)} Kaution</small>` : ''}</span><span></span></li>` : ''}</ul>` : ''}
    ${c.note && !flt ? `<h3>Notiz</h3><div class="nt1" data-go="note">${esc(c.note)}</div>` : ''}
-   <h3>Dateien <button class="flat small" data-up1>+ Datei</button></h3>${filesF.length ? `<ul class="fl2">${filesF.map(f => `<li><a class="fn" ${f.up ? '' : `target="_blank" rel="noopener" href="api.php?action=download_file&inline=1&id=${f.id}"`}><i class="${/pdf/.test(f.ext) ? 'pdf' : ''}">${esc(f.ext)}</i><b>${esc(f.name)}${f.no ? ' ' + f.no : ''}</b>${f.up ? `<span class="upb"><i data-up="${f.id}" style="width:${f.up}%"></i></span>` : ''}</a><span class="fb">${f.tags.map(t => `<button class="stb ${tagKind(t)}" data-ftag="${f.id}">${esc(t)}</button>`).join('') || `<button class="stb leer" data-ftag="${f.id}">Stand?</button>`}</span><span class="cc2">${catB(catOf(f, f.name), 'files:' + f.id)}</span></li>`).join('')}</ul>` : '<p class="mut">' + (flt ? 'Keine in dieser Kategorie.' : 'Noch keine.') + '</p>'}
+   <h3>Dateien ${pinBtn(c)}<button class="flat small" data-up1>+ Datei</button></h3>${filesF.length ? `<ul class="fl2">${filesF.map(f => `<li><a class="fn" ${f.up ? '' : `target="_blank" rel="noopener" href="api.php?action=download_file&inline=1&id=${f.id}"`}><i class="${/pdf/.test(f.ext) ? 'pdf' : ''}">${esc(f.ext)}</i><b>${esc(f.name)}${f.no ? ' ' + f.no : ''}</b>${f.up ? `<span class="upb"><i data-up="${f.id}" style="width:${f.up}%"></i></span>` : ''}</a><span class="fb">${f.tags.map(t => `<button class="stb ${tagKind(t)}" data-ftag="${f.id}">${esc(t)}</button>`).join('') || `<button class="stb leer" data-ftag="${f.id}">Stand?</button>`}</span><span class="cc2">${catB(catOf(f, f.name), 'files:' + f.id)}</span></li>`).join('')}</ul>` : '<p class="mut">' + (flt ? 'Keine in dieser Kategorie.' : 'Noch keine.') + '</p>'}
    ${miss.length && !flt ? `<h3>Fehlt noch</h3><div class="miss">${miss.map(([k, t]) => `<button data-go="${k}" data-gid="${k === 'fields' ? esc(t) : ''}">+ ${esc(t)}</button>`).join('')}</div>` : ''}</div></div></div>`;
   if (keep) document.querySelector(keep)?.focus({ preventScroll: true });
 }
@@ -417,6 +417,10 @@ $('ov').addEventListener('click', e => {
   if (q('[data-up1]')) {
     setLook.y = $('card').scrollTop;
     return $('file').click();
+  }
+  if (q('[data-pin]')) {
+    togglePin(c);
+    return drawOv();
   }
   if (q('[data-dn]')) {
     allDone = !allDone;

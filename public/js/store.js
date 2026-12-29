@@ -13,8 +13,8 @@
 const TAB = [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join('');
 const B = new Map(),
   TRASH = new Map(); // 'art:id' -> Zeile, 'val:platz:feld' -> Text, 'pref:x' -> Wert
-const LISTS = { task: 'tasks', event: 'dates', show: 'shows', person: 'people', file: 'files', mark: 'marks' };
-const ORDER = ['pref', 'col', 'field', 'term', 'cat', 'place', 'task', 'event', 'show', 'person', 'file', 'mark', 'val'];
+const LISTS = { task: 'tasks', event: 'dates', show: 'shows', person: 'people', file: 'files', mark: 'marks', clash: 'clashes' };
+const ORDER = ['pref', 'col', 'field', 'term', 'cat', 'place', 'task', 'event', 'show', 'person', 'file', 'mark', 'clash', 'val'];
 let SYNC = null,
   VERSION = '';
 const MAIL = { template: '', link: '' };
@@ -27,7 +27,8 @@ let me = null,
   needLoad = false,
   saveT = 0,
   later = false,
-  tmpId = 0;
+  tmpId = -Math.floor(Math.random() * 1e12), // aus mehreren Fenstern und nach einem Neustart offline nie dieselbe
+  seen = 0; // wann der Server zuletzt geantwortet hat
 const newId = () => --tmpId,
   same = (a, b) => a === b || (typeof a === 'object' && JSON.stringify(a) === JSON.stringify(b));
 
@@ -54,7 +55,7 @@ async function api(action, body, { timeout = 25000, form } = {}) {
     try {
       j = await r.json();
     } catch {
-      throw new ApiError(r.status || 500, { error: 'Der Server antwortet gerade nicht richtig.' });
+      throw new ApiError(502, { error: 'Der Server antwortet gerade nicht richtig.' });
     }
     if (!r.ok) throw new ApiError(r.status, j);
     return j;
@@ -69,13 +70,19 @@ async function call(action, body, o) {
       return await api(action, body, o);
     } catch (e) {
       if (!(e instanceof ApiError) || i > 2) throw e;
-      if (e.status === 401) await askLogin();
-      else if (e.status === 403 && e.body.mustChange) await newPassword();
-      else if (e.status === 403 && e.body.csrf) me = await (await fetch('me.php', { cache: 'no-store' })).json();
+      if (e.status === 401) {
+        await checkGone();
+        await askLogin();
+      } else if (e.status === 403 && e.body.mustChange) await newPassword();
+      else if (e.status === 403 && e.body.csrf) await freshMe();
       else throw e;
     }
   }
 }
+
+const freshMe = async () => {
+  me = await (await fetch('me.php', { cache: 'no-store' })).json();
+};
 
 /* ---------- Oberflaeche -> Zeilen ---------- */
 const enc = v => (v === undefined || v === null || v === '' ? '' : typeof v === 'string' ? v : JSON.stringify(v));
@@ -131,6 +138,7 @@ const ROW = {
   }),
   file: (f, c) => ({ p: c.id, name: f.name, tags: [...f.tags], cat: f.cat ?? null }),
   mark: (m, c) => ({ p: c.id, f: m.f ?? null, k: m.k, date: m.date || '', back: m.back || '' }),
+  clash: (x, c) => ({ p: c.id, t: x.t, i: x.i, f: x.f, a: x.a, b: x.b }),
 };
 function rows() {
   const m = new Map(),
@@ -166,6 +174,35 @@ function planRow(c) {
 }
 
 /* ---------- Unterschiede -> Paket ---------- */
+// OLD: Ausgangswert, wenn er nicht mehr der aus B ist (jemand anders war schneller): daran erkennt der Server, dass es zwei Fassungen gibt
+// TYPED: wann eine noch nicht gespeicherte Aenderung eingegeben wurde
+const OLD = new Map(),
+  TYPED = new Map();
+// Beide haben dasselbe Feld geaendert, der andere ist schon gespeichert: meine Fassung trotzdem schicken und als Konflikt melden lassen
+const contest = (key, f, base) => OLD.set(key + '|' + f, base);
+const opKeys = o =>
+  o.o === 'set'
+    ? Object.entries(o.c).map(([f, c]) => [`${o.t}:${o.id}|${f}`, f, c[1]])
+    : [[o.o === 'val' ? `val:${o.p}:${o.f}|` : `${o.t || 'pref'}:${o.id ?? o.k}|${o.o}`, '', o.new ?? 0]];
+function clockIn(ops) {
+  const now = Date.now(),
+    live = new Set();
+  ops.forEach(o =>
+    opKeys(o).forEach(([k, , v]) => {
+      live.add(k);
+      const j = JSON.stringify(v ?? null);
+      if (TYPED.get(k)?.j !== j) TYPED.set(k, { j, at: now });
+    }),
+  );
+  for (const k of TYPED.keys()) if (!live.has(k)) TYPED.delete(k);
+  for (const k of OLD.keys()) if (!live.has(k)) OLD.delete(k);
+  ops.forEach(o => {
+    const l = opKeys(o).map(([k, f]) => [f, TYPED.get(k).at]);
+    o.w = o.o === 'set' ? Object.fromEntries(l) : l[0][1];
+    if (o.o === 'del') o.rev = rev;
+  });
+  return ops;
+}
 function diff() {
   const now = rows(),
     ops = [],
@@ -182,7 +219,7 @@ function diff() {
     }
     if (t === 'val') {
       if ((b || '') !== r && !backs.has('place:' + id) && !backs.has('field:' + f)) {
-        ops.push({ o: 'val', p: +id, f: +f, old: b || '', new: r });
+        ops.push({ o: 'val', p: +id, f: +f, old: OLD.get(key + '|') ?? (b || ''), new: r });
         replan.add(+id);
       }
       continue;
@@ -199,7 +236,7 @@ function diff() {
       continue;
     }
     const c = {};
-    for (const k in r) if (!same(b[k], r[k])) c[k] = [b[k], r[k]];
+    for (const k in r) if (!same(b[k], r[k])) c[k] = [OLD.has(key + '|' + k) ? OLD.get(key + '|' + k) : b[k], r[k]];
     if (!Object.keys(c).length) continue;
     ops.push({ o: 'set', t, id: +id, c });
     if (/event|show/.test(t)) {
@@ -234,23 +271,31 @@ function diff() {
 function save(ms = 30) {
   if (!ready) return;
   clearTimeout(saveT);
-  saveT = setTimeout(commit, ms);
+  saveT = setTimeout(() => {
+    commit();
+    keepSoon();
+  }, ms);
 }
 function commit() {
   if (inflight || loading || !ready) return;
-  if (needLoad) return void load();
-  const ops = diff();
-  if (!ops.length) return netState(0);
+  if (QUEUE.length) {
+    inflight = QUEUE.shift();
+    return void send(0);
+  }
+  const ops = clockIn(diff());
+  // erst Eigenes abgeben, dann den neuen Stand holen: sonst ginge verloren, was hier geaendert und anderswo geloescht wurde
+  if (!ops.length) return needLoad ? void load() : undefined;
   inflight = { bid: `${TAB}:${++batch}`, ops };
   send(0);
 }
 async function send(n) {
   const f = inflight;
   try {
-    const r = await call('ops', f);
-    netState(0);
+    const r = await call('ops', { ...f, now: Date.now() });
+    heard();
     inflight = null;
     settle(f.ops, r);
+    keepSoon();
     if (r.changed) {
       inbox.set(r.rev, null);
       drain();
@@ -276,8 +321,9 @@ function discard() {
   S.fields = [];
   S.terms = [];
   COLS.length = 0;
+  S.cats = [];
   rev = 0;
-  load();
+  load(true);
 }
 const strip = r => {
   const { id, ...x } = r;
@@ -331,7 +377,7 @@ function settle(ops, res) {
         redraw = true;
         if (c && f && enc(c.f[f.name]) === o.new) {
           setVal(c, f, B.get(k));
-          r.error ? toast(`${f.name} nicht gespeichert: ${r.error}`) : clash(f.name, () => setVal(c, f, o.new));
+          r.error ? toast(`${f.name} nicht gespeichert: ${r.error}`) : clash(f.name, () => decide(c, 'place', c.id, 'v' + f.id, o.new));
         }
       }
       return;
@@ -349,6 +395,12 @@ function settle(ops, res) {
     }
     if (o.o === 'del') {
       if (r.ok) return toTrash(o.t, o.id);
+      if (r.kept) {
+        restore(o.t, o.id);
+        redraw = true;
+        needLoad = true;
+        return toast('Nicht gelöscht: Jemand hat daran inzwischen etwas geändert.');
+      }
       toast(r.error);
       needLoad = true;
       B.delete(key);
@@ -385,7 +437,10 @@ function settle(ops, res) {
         b[f] = cur;
         if (put(o.t, o.id, f, cur, sent)) {
           redraw = true;
-          clash(LABEL[f] || 'Der Eintrag', () => put(o.t, o.id, f, sent));
+          clash(LABEL[f] || 'Der Eintrag', () => {
+            const c = o.t === 'place' ? where('place', o.id).o : where(o.t, o.id).c;
+            c ? decide(c, o.t, o.id, f, sent) : put(o.t, o.id, f, sent);
+          });
         }
         continue;
       }
@@ -394,7 +449,8 @@ function settle(ops, res) {
     }
     if (r.error) toast('Nicht gespeichert: ' + r.error);
   });
-  if (redraw) redrawSoon();
+  (res.clash || []).forEach(row => applyEvent({ o: 'add', t: 'clash', row }));
+  if (redraw || res.clash) redrawSoon();
 }
 // Haben zwei gleichzeitig etwas angelegt, steht es danach bei beiden in derselben Reihenfolge
 function sortNew(ops) {
@@ -464,6 +520,9 @@ function remap(a, b) {
         if (x.cat === a) x.cat = b;
         if (t === 'mark' && x.f === a) x.f = b;
       });
+  });
+  UPS.forEach((u, key) => {
+    if (u.c.id === b) keepUploadPlace(key, b);
   });
   if (open === a) {
     open = b;
@@ -605,6 +664,7 @@ function build(t, r) {
       people: [],
       files: [],
       marks: [],
+      clashes: [],
       f: {},
     });
   const c = S.cards.find(c => c.id === r.p);
@@ -616,6 +676,22 @@ function build(t, r) {
   let i = l.length;
   while (i && id > 0 && l[i - 1].id > id) i--; // aelteste zuerst; noch nicht gespeicherte bleiben hinten
   l.splice(i, 0, o);
+}
+// Was in B steht, (wieder) auf den Bildschirm holen: ein Eintrag oder ein Platz mit allem darin
+function restore(t, id) {
+  const b = B.get(t + ':' + id);
+  if (!b || where(t, id).o) return;
+  build(t, { id, ...b });
+  if (t !== 'place') return;
+  for (const [k, r] of B) {
+    const [x, i, f] = k.split(':');
+    if (LISTS[x] && r.p === id && !where(x, +i).o) build(x, { id: +i, ...r });
+    else if (x === 'val' && +i === id) {
+      const q = S.fields.find(q => q.id === +f);
+      if (q) setVal(where('place', id).o, q, r);
+    }
+  }
+  number(where('place', id).o);
 }
 // Eine Aenderung von anderswo. Was hier inzwischen selbst geaendert wurde, bleibt stehen (und klaert sich beim Speichern).
 function applyEvent(e, who) {
@@ -631,6 +707,7 @@ function applyEvent(e, who) {
       c = S.cards.find(x => x.id === e.p),
       f = S.fields.find(x => x.id === e.f);
     if (c && f && enc(c.f[f.name]) === (B.get(k) || '')) setVal(c, f, e.v);
+    else if (c && f && enc(c.f[f.name]) !== e.v && !OLD.has(k + '|')) contest(k, '', B.get(k) || '');
     B.set(k, e.v);
     return;
   }
@@ -660,7 +737,11 @@ function applyEvent(e, who) {
   }
   const b = B.get(key);
   if (!b) return void (needLoad = true);
+  const mine = where(e.t, id).o && nowRow(e.t, where(e.t, id));
   for (const f in e.c) {
+    // hier gerade auch geaendert und noch nicht abgeschickt: beide Fassungen sollen bleiben
+    if (mine && f in mine && !['at', 'pos', 'plan'].includes(f) && !same(mine[f], b[f]) && !same(mine[f], e.c[f]) && !OLD.has(key + '|' + f))
+      contest(key, f, b[f]);
     put(e.t, id, f, e.c[f], f === 'pos' || f === 'plan' ? undefined : b[f]);
     b[f] = e.c[f];
   }
@@ -694,16 +775,18 @@ function drain() {
   if (hit) {
     settleOrder();
     redrawSoon();
+    keepSoon();
   }
   if (needLoad) return void load();
   clearTimeout(gapT);
   if (inbox.size) gapT = setTimeout(load, 1200); // eine Nummer fehlt und kommt nicht mehr
 }
 // Kompletter Stand: beim Start, nach Funkloechern und wenn eine Nummer fehlt. Gleicher Weg wie einzelne Aenderungen.
-function load() {
+function load(force) {
   if (loading) return loading;
-  if (inflight) {
+  if (inflight || (ready && !force && (QUEUE.length || diff().length))) {
     needLoad = true;
+    commit();
     return Promise.resolve();
   }
   needLoad = false;
@@ -742,10 +825,11 @@ function load() {
       MAIL.template = s.mail.template;
       MAIL.link = s.mail.link;
       SYNC = s.sync || null;
-      VERSION = s.version;
+      newVersion(s.version);
       S.cards.forEach(number);
       ready = true;
-      netState(0);
+      heard();
+      keepSoon();
       if (first)
         for (const c of S.cards) {
           const b = B.get('place:' + c.id);
@@ -774,9 +858,12 @@ function load() {
 async function check() {
   try {
     const r = await call('rev');
-    if (r.version !== VERSION && !open && !uiBusy() && !inflight && !diff().length) return location.reload(); // der Server wurde aktualisiert
+    heard();
+    if (r.version !== VERSION) newVersion(r.version);
     if (r.rev !== rev && !inflight && !loading && !inbox.size) load();
-  } catch {}
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.status >= 500) netState(1);
+  }
 }
 
 let ws = null,
@@ -865,32 +952,56 @@ setInterval(() => {
 for (const e of ['click', 'change', 'focusout', 'keyup', 'pointerup']) document.addEventListener(e, () => save(120)); // faengt alles auf, was nicht neu zeichnet
 document.addEventListener('input', () => save(700));
 addEventListener('beforeunload', e => {
-  if (ready && (inflight || diff().length)) e.preventDefault();
+  if (ready && !kept && (inflight || diff().length)) e.preventDefault();
 });
-let netT = 0;
+const heard = () => {
+  seen = Date.now();
+  netState(0);
+};
+// Was noch auf den Server wartet; das reine "zuletzt bearbeitet" eines Platzes zaehlt nicht als Aenderung
+const waiting = () => (ready ? diff().filter(o => !(o.o === 'set' && Object.keys(o.c).every(k => k === 'at' || k === 'plan'))).length + UPS.size : 0);
+let offline = false;
 function netState(bad) {
-  clearTimeout(netT);
   const n = $('net');
-  if (!bad) {
-    n.hidden = true;
-    return;
-  }
+  offline = !!bad;
+  if (!bad) return void (n.hidden = true);
+  const w = waiting();
   n.hidden = false;
-  n.textContent = 'Keine Verbindung. Änderungen werden nachgereicht.';
+  n.innerHTML = `<b>Offline</b> ${seen ? 'Stand ' + shortTime(seen) : ''}${w ? ` · ${w} ${w === 1 ? 'Änderung wartet' : 'Änderungen warten'}` : ''}`;
 }
+// "heute 7:24", "gestern 18:05", "28.12. 9:10"
+const shortTime = ts => {
+  const d = new Date(ts),
+    n = Math.round((day(ymd(new Date())) - day(ymd(d))) / 864e5);
+  return `${n === 0 ? 'heute' : n === 1 ? 'gestern' : dmy(ymd(d)).slice(0, n < 300 ? 6 : 10)} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
 
 /* ---------- Dateien ---------- */
-function upload(c, f, blob) {
+// Noch nicht angekommene Dateien liegen samt Inhalt auf dem Geraet und werden nachgereicht
+const UPS = new Map();
+function upload(c, f, blob, key = `${TAB}:${f.id}`) {
+  UPS.set(key, { c, f });
+  keepUpload(key, { p: c.id, f: { ...f }, blob, user: me.username });
+  const done = () => {
+    UPS.delete(key);
+    dropUpload(key);
+  };
   const go = () => {
     if (c.id < 0) return void setTimeout(go, 200); // der Platz selbst ist noch unterwegs
     const x = new XMLHttpRequest(),
       d = new FormData();
     d.append('p', c.id);
+    d.append('key', key);
     d.append('name', f.name);
     d.append('tags', JSON.stringify(f.tags));
     d.append('by', TAB);
     d.append('file', blob, blob.name);
+    const again = () => {
+      netState(1);
+      setTimeout(go, 6000);
+    };
     const fail = t => {
+      done();
       const l = c.files,
         i = l.indexOf(f);
       if (i >= 0) l.splice(i, 1);
@@ -906,12 +1017,15 @@ function upload(c, f, blob) {
       if (b) b.style.width = f.up + '%';
     };
     x.onload = () => {
-      let j = {};
+      let j = null;
       try {
         j = JSON.parse(x.responseText);
       } catch {}
+      if (!j || x.status >= 500) return again();
       if (x.status === 401) return void askLogin().then(go);
+      if (x.status === 403 && j.csrf) return void call('rev').then(freshMe).then(go, again);
       if (x.status !== 200) return fail(j.error || 'Fehler ' + x.status);
+      done();
       const old = f.id;
       B.set('file:' + j.row.id, strip(j.row));
       delete f.up;
@@ -922,7 +1036,7 @@ function upload(c, f, blob) {
       redrawSoon();
       save(0);
     };
-    x.onerror = () => fail('Keine Verbindung.');
+    x.onerror = again;
     x.send(d);
   };
   go();

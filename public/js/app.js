@@ -41,7 +41,7 @@ function draw() {
                     .filter(e => (e.end || e.date) >= off(0))
                     .sort((a, b) => (a.date + a.from).localeCompare(b.date + b.from))[0];
                 LAST = pl.last;
-                return `<button class="card" data-card="${x.id}"><span class="ttl"><span>${esc(x.place)}</span>${S.sort === 'recent' ? `<i title="zuletzt bearbeitet">${age(x.at)}</i>` : ''}</span><span class="kc">${[...(n => (n ? [bdg(n + ' überfällig', 'no2')] : []))(x.tasks.filter(late).length), o ? bdg(o + ' offen', 'todo') : x.tasks.length ? bdg('alles erledigt', 'ok') : '', d ? bdg((d.kind ? 'Vorstellung ' : '') + nice(d.date) + (d.from ? ', ' + d.from : ''), 'dat') : '', ...S.fields.filter(q => q.board && fmt(q.type, x.f[q.name])).map(q => bdg(esc(q.name) + ' ' + esc(brief(q, x.f[q.name])), 'eur'))].join('') || '<small>noch leer</small>'}</span>${x.tasks.length ? `<span class="prog" aria-hidden="true"><i style="width:${((x.tasks.length - o) / x.tasks.length) * 100}%"></i></span>` : ''}</button>`;
+                return `<button class="card" data-card="${x.id}"><span class="ttl"><span>${esc(x.place)}</span>${S.sort === 'recent' ? `<i title="zuletzt bearbeitet">${age(x.at)}</i>` : ''}</span><span class="kc">${[x.clashes.length ? bdg('zwei Fassungen', 'two') : '', ...(n => (n ? [bdg(n + ' überfällig', 'no2')] : []))(x.tasks.filter(late).length), o ? bdg(o + ' offen', 'todo') : x.tasks.length ? bdg('alles erledigt', 'ok') : '', d ? bdg((d.kind ? 'Vorstellung ' : '') + nice(d.date) + (d.from ? ', ' + d.from : ''), 'dat') : '', ...S.fields.filter(q => q.board && fmt(q.type, x.f[q.name])).map(q => bdg(esc(q.name) + ' ' + esc(brief(q, x.f[q.name])), 'eur'))].join('') || '<small>noch leer</small>'}</span>${x.tasks.length ? `<span class="prog" aria-hidden="true"><i style="width:${((x.tasks.length - o) / x.tasks.length) * 100}%"></i></span>` : ''}</button>`;
               })
               .join(''),
         )
@@ -173,6 +173,7 @@ function draw() {
         .join('') || '<p class="dim">Keine Termine in diesem Monat.</p>');
   }
   drawViewers();
+  clashPill();
   if (open) drawCard();
 }
 const fld = (k, l, v, w, x = '') => `<label class="${w ? 'w' : ''}">${l}<input id="e-${k}" value="${esc(v)}" ${x}></label>`;
@@ -209,6 +210,7 @@ function drawCard() {
     drawCard.id = c.id;
   });
   LAST = plan(c).last;
+  drawClash(c);
   $('c-h').innerHTML = isCity(c)
     ? `${esc(c.city)} <span class="sep">–</span> ganze Stadt`
     : `<button id="c-loc" title="Stadt oder Platz ändern">${esc(c.city)} <span class="sep">–</span> ${esc(c.place)}</button>`;
@@ -270,6 +272,7 @@ function drawCard() {
     combo($('e-org'), orgIdeas, () => $('e-org').focus());
   }
   if (look) drawOv();
+  markClash(c);
 }
 // Geplantes zuerst (naechste oben), darunter Gewesenes (letzte oben). Was in der Platzmiete steht, erscheint von selbst mit.
 let allPast = false;
@@ -445,8 +448,7 @@ function saveField(step) {
   fe = null;
   const theirs = card().f[n],
     mine = nicer(f, v);
-  if (enc(theirs) !== feBase && enc(mine) !== feBase && enc(mine) !== enc(theirs))
-    setTimeout(() => toast(`${n} wurde gerade auch von jemand anderem geändert.`, () => setField(n, theirs), 'Andere Fassung'));
+  if (enc(theirs) !== feBase && enc(mine) !== feBase && enc(mine) !== enc(theirs)) contest(`val:${card().id}:${f.id}`, '', feBase);
   if (enc(mine) !== feBase || enc(theirs) === feBase) setField(n, mine);
   else draw();
   // ein Klick auf das naechste Feld loest erst "verlassen" aus: dann hier bleiben, sonst zurueck zum Ueberblick
@@ -602,15 +604,7 @@ $('note').addEventListener('change', () => {
   if (c && noteBase !== $('note').value.trim() && c.note !== $('note').value.trim()) {
     const theirs = c.note;
     c.note = $('note').value.trim().split('\n').map(tidy).join('\n');
-    if (theirs !== noteBase)
-      toast(
-        'Die Notiz wurde gerade auch von jemand anderem geändert.',
-        () => {
-          c.note = theirs;
-          draw();
-        },
-        'Andere Fassung',
-      );
+    if (theirs !== noteBase) contest('place:' + c.id, 'note', noteBase);
     noteBase = c.note;
     $('note').value = c.note;
     touch(c);
@@ -800,14 +794,7 @@ function merge(o, n, base) {
     if (same(n[k] ?? '', base[k] ?? '')) continue;
     const theirs = o[k];
     if (!same(theirs ?? '', base[k] ?? '') && !same(theirs ?? '', n[k] ?? ''))
-      toast(
-        `${LABEL[k] || 'Der Eintrag'} wurde gerade auch von jemand anderem geändert.`,
-        () => {
-          o[k] = theirs;
-          draw();
-        },
-        'Andere Fassung',
-      );
+      contest(`${Object.keys(LISTS).find(t => LISTS[t] === edit.k)}:${o.id}`, k, base[k] ?? '');
     o[k] = edit.mine[k] = n[k];
   }
   Object.assign(base, structuredClone(o));
@@ -1088,6 +1075,7 @@ function autoNew() {
       dates: [],
       shows: [],
       marks: [],
+      clashes: [],
       f: {},
       note: '',
       files: [],
@@ -1402,6 +1390,7 @@ function cityCard(city) {
       people: [],
       files: [],
       marks: [],
+      clashes: [],
       f: {},
       note: '',
     };
@@ -1453,7 +1442,7 @@ $('f-town').onsubmit = e => {
   if (tw.length > 1) {
     const [a, ...more] = tw;
     more.forEach(b => {
-      for (const k of ['tasks', 'dates', 'people', 'files']) a[k].push(...b[k].splice(0));
+      for (const k of ['tasks', 'dates', 'people', 'files', 'clashes']) a[k].push(...b[k].splice(0));
       if (b.note) a.note = [a.note, b.note].filter(Boolean).join('\n');
     });
     S.cards = S.cards.filter(c => !more.includes(c));

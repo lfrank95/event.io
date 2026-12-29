@@ -36,7 +36,7 @@ try:
     fid = up.json()['row']['id']; dl = lambda: len(S.get(B + f'api.php?action=download_file&id={fid}').content) == 9_000_000; check('Upload liegt in /config', dl() and ex('sh', '-c', 'find /config/uploads -type f | wc -l') == '1')
     js = "const s=new WebSocket('ws://127.0.0.1:6799/ws');s.onopen=()=>s.send(JSON.stringify({type:'hello',token:process.argv[1]}));s.onmessage=e=>{console.log(e.data);process.exit()};setTimeout(()=>process.exit(1),5000)"
     check('WebSocket durch Apache', 'hello_ok' in sh('node', '-e', js, S.get(B + 'api.php?action=ws_token').json()['token'], ok=False))
-    check('Oberflaeche wird nach Updates neu geladen', [S.get(B + f).headers.get('Cache-Control') for f in ('', 'js/app.js', 'app.css')] == ['no-store', 'no-cache', 'no-cache'] and S.get(B + 'fonts/inter.woff2').status_code == 200)
+    check('Oberflaeche wird nach Updates neu geladen', [S.get(B + f).headers.get('Cache-Control') for f in ('', 'js/app.js', 'app.css')] == ['no-store', 'no-cache', 'no-cache'] and S.get(B + 'fonts/inter.woff2').status_code == 200); w = S.get(B + 'sw.php'); check('Offline-Paket', w.status_code == 200 and 'javascript' in w.headers['Content-Type'] and w.headers['Cache-Control'] == 'no-store' and 'js/offline.js' in w.text and 'Warning' not in w.text, w.text[:300])
     check('Bausteine nicht aufrufbar', [S.get(B + f).status_code for f in ('db.php', 'sync_worker.php', 'ws_verify.php', 'schema.php')] == [403] * 4)
     check('Datenbank nicht im Netz', 'mariadbd' not in ex('sh', '-c', 'cat /proc/net/tcp /proc/net/tcp6 | grep -i ":0CEA" || true'))
     post('sync_request', {'type': 'caldav'}); time.sleep(4); check('Sync-Dienst lebt', S.get(B + 'api.php?action=sync_status').json()['caldav']['alive'])
