@@ -24,7 +24,7 @@ jobs:
       - run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates openssl mariadb-server mariadb-client \
-            php-cli php-mysql php-curl php-xml php-mbstring nodejs python3-pip
+            php-cli php-mysql php-curl php-xml php-mbstring nodejs python3-pip libatomic1
       - uses: actions/checkout@v4
       - run: |
           pip install --break-system-packages -r tests/requirements.txt
