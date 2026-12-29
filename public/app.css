@@ -2219,6 +2219,7 @@ select {
 }
 #card.town #l-head,
 #card.town .stat,
+#card.town #s-shows,
 #card.town #s-fields {
   display: none;
 }
@@ -2470,4 +2471,23 @@ select {
     width: 100vw;
     max-width: 100vw;
   }
+}
+
+.row.old .main {
+  color: var(--dim);
+}
+.rows .sub {
+  padding: 10px 11px 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dim);
+}
+#l-shows .main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+#l-shows .kc {
+  margin: 0;
 }

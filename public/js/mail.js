@@ -97,8 +97,9 @@ function shows(c) {
   const p = plan(c),
     days = [...p.events.filter(e => e.kind === 'show').map(e => e.date)],
     spans = p.spans.filter(e => e.kind === 'show').map(e => [e.from, e.to]);
-  c.dates.filter(d => /show|vorstellung/i.test(d.title)).forEach(d => (d.end ? spans.push([d.date, d.end]) : days.push(d.date)));
-  return { days: [...new Set(days)].sort(), spans };
+  firm(c).forEach(d => (d.end ? spans.push([d.date, d.end]) : days.push(d.date)));
+  const today = off(0); // frueher Gespieltes gehoert nicht in die Anfrage
+  return { days: [...new Set(days)].filter(d => d >= today).sort(), spans: spans.filter(s => s[1] >= today) };
 }
 const longRange = s => (day(s[1]) - day(s[0])) / 864e5 > 7;
 function when4mail(c) {
@@ -248,7 +249,7 @@ function drawMail() {
     <div class="g"><label class="${m.who ? 'w' : ''}">An<select id="mm-who">${mailTo(m.c)
       .map(
         p =>
-          `<option value="${p.id}" ${p.id === m.who ? 'selected' : ''}>${esc([p.anrede, p.name].filter(Boolean).join(' ') || p.role)} (${esc(list(p.mail)[0])})</option>`,
+          `<option value="${p.id}" ${p.id === m.who ? 'selected' : ''}>${esc([p.anrede, p.name].filter(Boolean).join(' ') || p.org || p.role)} (${esc(list(p.mail)[0])})</option>`,
       )
       .join(
         '',

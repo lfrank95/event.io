@@ -13,8 +13,8 @@
 const TAB = [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join('');
 const B = new Map(),
   TRASH = new Map(); // 'art:id' -> Zeile, 'val:platz:feld' -> Text, 'pref:x' -> Wert
-const LISTS = { task: 'tasks', event: 'dates', person: 'people', file: 'files' };
-const ORDER = ['pref', 'col', 'field', 'term', 'place', 'task', 'event', 'person', 'file', 'val'];
+const LISTS = { task: 'tasks', event: 'dates', show: 'shows', person: 'people', file: 'files' };
+const ORDER = ['pref', 'col', 'field', 'term', 'place', 'task', 'event', 'show', 'person', 'file', 'val'];
 let SYNC = null,
   VERSION = '';
 const MAIL = { template: '', link: '' };
@@ -115,10 +115,12 @@ const ROW = {
   }),
   task: (t, c) => ({ p: c.id, text: t.text, done: n01(t.done), date: t.date || '', from: t.from || '', to: t.to || '', bis: n01(t.bis) }),
   event: (d, c) => ({ p: c.id, title: d.title, date: d.date, end: d.end || '', from: d.from || '', to: d.to || '' }),
+  show: (d, c) => ({ p: c.id, date: d.date, end: d.end || '', from: d.from || '', to: d.to || '', note: d.note || '' }),
   person: (p, c) => ({
     p: c.id,
     anrede: p.anrede || '',
     name: p.name || '',
+    org: p.org || '',
     role: p.role || '',
     job: p.job || '',
     tel: p.tel || '',
@@ -188,7 +190,7 @@ function diff() {
         backs.add(key);
       } else ops.push({ o: 'add', t, id: +id, d: r });
       if (t === 'place') replan.add(+id);
-      if (t === 'event') replan.add(r.p);
+      if (/event|show/.test(t)) replan.add(r.p);
       if (t === 'field') all = true;
       continue;
     }
@@ -196,7 +198,7 @@ function diff() {
     for (const k in r) if (!same(b[k], r[k])) c[k] = [b[k], r[k]];
     if (!Object.keys(c).length) continue;
     ops.push({ o: 'set', t, id: +id, c });
-    if (t === 'event') {
+    if (/event|show/.test(t)) {
       replan.add(r.p);
       replan.add(b.p);
     }
@@ -206,7 +208,7 @@ function diff() {
     const [t, id] = key.split(':');
     if (t === 'pref' || t === 'val' || now.has(key) || parentGone(b)) continue;
     ops.push({ o: 'del', t, id: +id });
-    if (t === 'event') replan.add(b.p);
+    if (/event|show/.test(t)) replan.add(b.p);
     if (t === 'field') all = true;
   }
   S.cards.forEach(c => {
@@ -413,6 +415,8 @@ const LABEL = {
   to: 'Die Uhrzeit',
   tel: 'Die Nummer',
   mail: 'Die E-Mail',
+  org: 'Die Firma',
+  org: 'Die Firma',
   role: 'Die Position',
   job: 'Die Zuständigkeit',
   note: 'Die Notiz',
@@ -585,6 +589,7 @@ function build(t, r) {
             ),
       tasks: [],
       dates: [],
+      shows: [],
       people: [],
       files: [],
       f: {},
@@ -696,7 +701,7 @@ function load() {
         first = !ready,
         ev = [];
       for (const k in s.pref) if (!same(B.get('pref:' + k), s.pref[k])) ev.push({ o: 'pref', k, v: s.pref[k] });
-      for (const t of ['col', 'field', 'term', 'place', 'task', 'event', 'person', 'file'])
+      for (const t of ['col', 'field', 'term', 'place', 'task', 'event', 'show', 'person', 'file'])
         for (const r of s[t]) {
           const key = t + ':' + r.id,
             b = B.get(key);
@@ -828,11 +833,18 @@ function redrawSoon() {
   const el = document.activeElement,
     row = el?.closest('.row,[data-card],[data-city]'),
     d = row?.dataset,
-    at = d && (d.id ? `.row[data-k="${d.k}"][data-id="${CSS.escape(d.id)}"]` : d.card ? `#${view} [data-card="${d.card}"]` : `[data-city="${CSS.escape(d.city)}"][data-col="${d.col}"]`);
+    at =
+      d &&
+      (d.id
+        ? `.row[data-k="${d.k}"][data-id="${CSS.escape(d.id)}"]`
+        : d.card
+          ? `#${view} [data-card="${d.card}"]`
+          : `[data-city="${CSS.escape(d.city)}"][data-col="${d.col}"]`);
   draw();
   if (open && card()) drawStat();
   if ($('fields').open) drawDefs();
-  if (at && !el.isConnected) (document.querySelector(at + (row === el ? '' : ' .' + el.classList[0])) || document.querySelector(at))?.focus({ preventScroll: true }); // Tastatur bleibt, wo sie war
+  if (at && !el.isConnected)
+    (document.querySelector(at + (row === el ? '' : ' .' + el.classList[0])) || document.querySelector(at))?.focus({ preventScroll: true }); // Tastatur bleibt, wo sie war
 }
 setInterval(() => {
   if (later && !uiBusy()) redrawSoon();

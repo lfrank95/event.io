@@ -153,15 +153,15 @@ function build_calendar(array $events, string $stamp = ''): string
     return ical_join($lines);
 }
 
-function build_vcard(string $uid, string $vorname, string $nachname, string $org, string $title, array $phones, array $emails, string $notes): string
+function build_vcard(string $uid, string $vorname, string $nachname, string $org, string $title, array $phones, array $emails, string $notes, string $company = ''): string
 {
     // Ohne echten Namen (z.B. bei "Kein persoenlicher Kontakt") erst die Position als Anzeigename, danach den Platznamen.
     $fn = trim($vorname . ' ' . $nachname);
-    if ($fn === '') $fn = $title !== '' ? $title : ($org !== '' ? $org : 'Kontakt');
+    if ($fn === '') $fn = $company !== '' ? $company : ($title !== '' ? $title : ($org !== '' ? $org : 'Kontakt'));
     $lines = ['BEGIN:VCARD', 'VERSION:3.0', 'UID:' . $uid,
         'N:' . ical_escape($nachname) . ';' . ical_escape($vorname) . ';;;', 'FN:' . ical_escape($fn)];
     // CATEGORIES zeigen die meisten Adressbuch-Apps (u.a. DAVx5) als Gruppe an
-    if ($org !== '') array_push($lines, 'ORG:' . ical_escape($org), 'CATEGORIES:' . ical_escape($org));
+    if ($org !== '') array_push($lines, 'ORG:' . ($company !== '' ? ical_escape($company) . ';' : '') . ical_escape($org), 'CATEGORIES:' . ical_escape($org));
     if ($title !== '') $lines[] = 'TITLE:' . ical_escape($title);
     foreach ($phones as $p) $lines[] = 'TEL;TYPE=WORK:' . ical_escape($p);
     foreach ($emails as $e) $lines[] = 'EMAIL;TYPE=WORK:' . ical_escape($e);

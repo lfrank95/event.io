@@ -23,12 +23,12 @@ def update():
     sql("""update settings set sync_config='{"caldav":{"url":"http://x/","interval":"hourly","%s":[%d]}}'""" % (('syncColumns', 1) if PAKET28 else ('excludedColumns', 2)))
     os.makedirs(f'{DIR}/web/uploads/2026/01'); open(f'{DIR}/web/uploads/2026/01/a.pdf', 'w').write('alt')
     from concurrent.futures import ThreadPoolExecutor
-    cs = list(ThreadPoolExecutor(5).map(lambda _: Client(), range(5))); check('5 gleichzeitige erste Anfragen', len(cs) == 5 and sql('select version from schema_version') == '30' and sql('select count(*) from places') == '2')
+    cs = list(ThreadPoolExecutor(5).map(lambda _: Client(), range(5))); check('5 gleichzeitige erste Anfragen', len(cs) == 5 and sql('select version from schema_version') == '31' and sql('select count(*) from places') == '2')
     c = cs[0]; s = c.state(); p = next(x for x in s['place'] if x['id'] == 7); city = next(x for x in s['place'] if x['kind'] == 'city'); name = {f['id']: f['name'] for f in s['field']}; val = {name[v['f']]: v['v'] for v in s['val'] if v['p'] == 7}
     check('Platz mit Notizen', (p['city'], p['place'], p['col']) == ('Mainz', 'Messe', 1) and p['note'].split('\n') == ['Notiz', 'Eva Klein: ruft zurueck', 'Begehung: Helm', 'Termin ohne Datum: Offen'], p['note'])
     check('Felder', val == {'Platztyp': 'Festplatz', 'Adresse': 'Weg 1, 55116 Mainz', 'Platzmiete': '450,50 €', 'Schranke': 'true', 'Strom': '63 A'}, val)
     check('Kontakte', [(x['id'], x['p'] == city['id'], x['name'], x['job'], x['tel'], x['main']) for x in s['person']] == [(11, False, 'Eva Klein', 'Bauamt', '0611 1, 0171 2', 1), (12, True, 'Rot', 'Amt', '', 0)], s['person'])
-    ev = {x['title']: (x['date'], x['end'], x['from'], x['to']) for x in s['event']}; check('Termine', ev == {'Begehung': ('2027-01-05', '', '14:00', '15:30'), 'Aufbau': ('2027-01-05', '2027-01-07', '08:00', '18:00'), 'Vorstellung': ('2027-02-07', '', '' if PAKET28 else '15:00', '')}, ev)
+    ev = {x['title']: (x['date'], x['end'], x['from'], x['to']) for x in s['event']}; check('Termine', ev == {'Begehung': ('2027-01-05', '', '14:00', '15:30'), 'Aufbau': ('2027-01-05', '2027-01-07', '08:00', '18:00')}, ev); check('Vorstellungen in eigener Liste', [(x['p'], x['date'], x['from'], x['note']) for x in s['show']] == [(7, '2027-02-07', '' if PAKET28 else '15:00', '')], s['show'])
     check('Aufgabe und Datei', s['task'][0]['text'] == 'Antrag' and s['task'][0]['done'] == 1 and (s['file'][0]['name'], s['file'][0]['ext'], s['file'][0]['size']) == ('Vertrag alt', 'pdf', 3) and c.s.get(BASE + 'api.php?action=download_file&id=41').content == b'alt', s['file'])
     check('Spaltenauswahl und Verlauf', [x['cal'] for x in s['col']] == [1, 0] and c.get('journal&place=7')[1]['entries'][0]['text'] == 'etwas getan', s['col']); check('Vorschlaege da, danach weiterarbeiten', len(s['term']) == 75 and c.add('task', p=7, text='neu') > 31)
 def mail():
@@ -38,10 +38,10 @@ def mail():
         async def handle_DATA(self, server, session, env): got.append(env); return '250 OK'
     cx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH); cx.load_cert_chain(f'{DIR}/c.pem', f'{DIR}/k.pem')
     ct = Controller(Hd(), hostname='127.0.0.1', port=2525, tls_context=cx, auth_require_tls=True, authenticator=lambda *a: AuthResult(success=True)); ct.start()
-    c = Client(); cd = c.place('Festplatz'); c.add('event', p=cd, title='Show', date='2027-07-04', **{'from': '15:00'}); c.set('place', cd, plan=[None, {'events': [{'date': '2027-07-11', 'title': 'Vorstellung', 'kind': 'show'}], 'spans': []}])
+    c = Client(); cd = c.place('Festplatz'); c.add('show', p=cd, date='2027-07-04', **{'from': '15:00'}); c.add('show', p=cd, date='2024-07-04'); c.set('place', cd, plan=[None, {'events': [{'date': '2027-07-11', 'title': 'Vorstellung', 'kind': 'show'}], 'spans': []}])
     c.post('patch_settings', {'field': 'syncConfig', 'value': {'smtp': dict(server='localhost', port='2525', username='u', password='p', senderEmail='info@example.org', senderName='Täst')}})
     r = c.post('send_mail', dict(to='kunde@example.org', toName='Frau Ä\r\nX-Boese: 1', subject='Anfrage für Köln', html='<p>Grüße</p>\n.Punkt', place=cd)); ct.stop(); check('gesendet', r[0] == 200, r)
     e = got[0]; m = email.message_from_bytes(e.content, policy=policy.default); a = list(m.iter_attachments())
     check('Kopie an Absender', e.rcpt_tos == ['kunde@example.org', 'info@example.org'], e.rcpt_tos); check('Inhalt und Umlaute heil', 'Grüße' in m.get_body(('html',)).get_content() and m['Subject'] == 'Anfrage für Köln' and '\n.Punkt' in m.get_body(('html',)).get_content(), m.as_string()[:500]); check('keine eingeschleuste Kopfzeile', m['X-Boese'] is None)
-    check('Kalenderanhang', len(a) == 1 and 'DTSTART:20270704T150000' in a[0].get_content() and 'DATE:20270711' in a[0].get_content(), [x.get_content_type() for x in a])
+    check('Kalenderanhang', len(a) == 1 and 'DTSTART:20270704T150000' in a[0].get_content() and 'DATE:20270711' in a[0].get_content() and '20240704' not in a[0].get_content(), [x.get_content_type() for x in a])
 run([update, mail])

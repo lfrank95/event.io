@@ -2,6 +2,8 @@
 
 ## [0.2.1] - 2026-12-29
 
+- **Company or authority** for contacts, recognised while typing, with suggestions and sent to the phone.
+- **Shows per place**: planned and past ones in their own list, several days and times at once, past ones also as just "Mai 2024". Existing appointments called "Vorstellung" or "Show" move there automatically.
 - Full name can be entered during first-time setup and changed later in the settings; admins can also change the names of other users.
 - The name (instead of the user name) is shown to others looking at the same place.
 - Board columns have a fixed width instead of stretching across the page.

@@ -74,7 +74,7 @@
       </div>
       <div class="chf" id="pj" role="group" aria-label="Zuständig für"></div>
       <form class="pnew" id="f-pnew" autocomplete="off">
-        <input id="p-who" placeholder="Neu: max bauer, 0611 555 0142, strom" aria-label="Neuer Kontakt" />
+        <input id="p-who" placeholder="Neu: max bauer, stadtwerke, strom, 0611 555 0142" aria-label="Neuer Kontakt" />
         <div class="cb"><input id="p-where" placeholder="Welcher Platz?" aria-label="Platz" role="combobox" aria-expanded="false" /></div>
         <button class="go">Anlegen</button>
         <p class="hint" id="h-pnew"></p>
@@ -107,12 +107,15 @@
           <label class="w"
             >Ansprechpartner <span class="small">(Name oder ganze Signatur einfügen)</span><input id="n-name" placeholder="Frau Eva Klein"
           /></label>
+          <div class="cb">
+            <label>Firma / Behörde<input id="n-org" role="combobox" aria-expanded="false" placeholder="Stadtwerke Mainz" /></label>
+          </div>
           <label>Position<input id="n-role" placeholder="Filialleitung" /></label>
           <div class="cb">
             <label>Zuständig für<input id="n-job" role="combobox" aria-expanded="false" placeholder="Strom, Wasser" /></label>
           </div>
           <label>Telefon<input id="n-tel" type="tel" /></label>
-          <label>E-Mail<input id="n-mail" type="email" /></label>
+          <label class="w">E-Mail<input id="n-mail" type="email" /></label>
         </div>
         <p class="hint" id="n-hint">Nur Stadt und Platz sind nötig.</p>
         <div class="act"><button type="button" id="n-more">Fertig, nächste Anfrage</button><button class="go" id="n-save">Fertig</button></div>
@@ -180,6 +183,17 @@
             </form>
             <p class="hint" id="h-dates"></p>
           </section>
+          <section id="s-shows">
+            <h3>Vorstellungen <span class="dim small" id="w-n2"></span></h3>
+            <ul class="rows" id="l-shows"></ul>
+            <form class="add" data-kind="shows">
+              <div class="cb">
+                <input id="a-shows" placeholder="10.01. + 17.01. 15 Uhr" aria-label="Neue Vorstellung" enterkeyhint="done" autocomplete="off" />
+              </div>
+              <button>Hinzufügen</button>
+            </form>
+            <p class="hint" id="h-shows"></p>
+          </section>
           <section id="s-people">
             <h3>Ansprechpartner</h3>
             <ul class="rows" id="l-people"></ul>
@@ -187,7 +201,7 @@
               <div class="cb">
                 <input
                   id="a-people"
-                  placeholder="Frau Klein, 0611 555 0142, Strom"
+                  placeholder="Frau Klein, Stadtwerke, 0611 555 0142"
                   aria-label="Neuer Ansprechpartner"
                   role="combobox"
                   aria-expanded="false"

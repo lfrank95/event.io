@@ -46,13 +46,13 @@ def anlegen():
     with page() as a:
         a.k.press('n'); a.k.type('Hanau'); a.k.press('Tab'); a.k.type('Mainwiese'); a.k.press('Tab'); a.k.type('Frau Eva Test, 06181 555 01, 0171 555 02, eva@hanau.de, Strom'); a.k.press('Control+Enter')
         check('Gespeichert', a.saved()); c = next((x for x in api_.state()['place'] if x['place'] == 'Mainwiese'), None); check('Platz in der Datenbank', c and c['city'] == 'Hanau', c)
-        p = rows('person', c['id']); check('Ansprechpartner aus einer Zeile', len(p) == 1 and p[0]['anrede'] == 'Frau' and p[0]['name'] == 'Eva Test' and p[0]['mail'] == 'eva@hanau.de', p); check('Zwei Nummern', '06181 555 01' in p[0]['tel'] and '0171 555 02' in p[0]['tel'], p)
+        p = rows('person', c['id']); check('Ansprechpartner aus einer Zeile', len(p) == 1 and p[0]['anrede'] == 'Frau' and p[0]['name'] == 'Eva Test' and p[0]['org'] == '' and p[0]['mail'] == 'eva@hanau.de', p); check('Zwei Nummern', '06181 555 01' in p[0]['tel'] and '0171 555 02' in p[0]['tel'], p)
         a.open(c['id'])
         for s in ['vertrag prüfen', 'max bauer anrufen bis 12.01.', 'plakate aufhängen']: a.add('tasks', s)
         a.add('dates', '5.1.2027 14-16 uhr begehung'); a.add('dates', '3.2.2027 bis 5.2.2027 vorstellung'); a.add('people', 'Herr Weber, Bauhof, Wasser, 06181 555 03')
         a.add('fields', 'Kaution 1500 brutto + Miete 300 pro tag netto 10.01.2027 + 17.01.2027'); a.p.fill('#note', 'schlüssel beim pförtner'); a.p.press('#note', 'Tab')
         check('Alles gespeichert', a.saved()); t = rows('task', c['id']); check('Aufgaben in Reihenfolge', [x['text'] for x in t] == ['Vertrag prüfen', 'Max Bauer anrufen', 'Plakate aufhängen'], t); check('Frist erkannt', t[1]['date'] == '2027-01-12' and t[1]['bis'], t[1])
-        e = sorted(rows('event', c['id']), key=lambda x: x['date']); check('Termin mit Uhrzeit', e[0]['date'] == '2027-01-05' and e[0]['from'] == '14:00' and e[0]['to'] == '16:00' and e[0]['title'] == 'Begehung', e); check('Termin über mehrere Tage', len(e) > 1 and e[1]['end'] == '2027-02-05', e)
+        e = sorted(rows('event', c['id']), key=lambda x: x['date']); check('Termin mit Uhrzeit', e[0]['date'] == '2027-01-05' and e[0]['from'] == '14:00' and e[0]['to'] == '16:00' and e[0]['title'] == 'Begehung', e); w = rows('show', c['id']); check('Vorstellung im Terminfeld landet bei den Vorstellungen', len(e) == 1 and len(w) == 1 and w[0]['date'] == '2027-02-03' and w[0]['end'] == '2027-02-05', w)
         s = api_.state(); names = {f['id']: f['name'] for f in s['field']}; v = {names[x['f']]: x['v'] for x in s['val'] if x['p'] == c['id']}; check('Kosten landen in den Feldern', 'Kaution' in v and '17.01.2027' in v.get('Platzmiete', ''), v)
         pl = one('place', c['id'])['plan']; check('Vorstellungen für den Handy-Kalender', [x['date'] for x in pl['events'] if x['kind'] == 'show'] == ['2027-01-10', '2027-01-17'], pl); check('Notiz', one('place', c['id'])['note'].startswith('Schlüssel'), one('place', c['id'])['note'])
         a.p.locator('.row[data-k=tasks] .chk').first.click(); check('Abhaken', until(lambda: rows('task', c['id'])[0]['done']))
@@ -151,6 +151,22 @@ def einstellungen():
         a.p.locator('#sn button', has_text='Vorschläge').first.click(); a.p.fill('#t-new', 'Hüpfburg'); a.p.press('#t-new', 'Enter'); check('Neuer Vorschlag', until(lambda: any(t['t'] == 'Hüpfburg' for t in api_.state()['term'])) and b.ev("S.terms.some(t=>t.t==='Hüpfburg')"))
         check('Alles abgeglichen', a.saved())
 
+def vorstellungen():
+    "Vorstellungen je Platz und Firma/Behörde bei Kontakten"
+    d = api_.place('Showplatz', 'Gera'); api_.val(d, api_.field('Platzmiete'), '', '300 € netto, Vorstellung am 07.03.2027')
+    with page() as a, page('ben') as b:
+        a.open(d); b.open(d); check('Aus der Platzmiete von selbst da', a.sees('#l-shows', '07.03.2027') and 'aus Platzmiete' in a.t('#l-shows'), a.t('#l-shows'))
+        a.add('shows', '10.01. + 17.01. 15 und 18 uhr abendshow'); check('Zwei Tage, zwei Zeiten', until(lambda: sorted((x['date'], x['from']) for x in rows('show', d)) == [('2027-01-10', '15:00'), ('2027-01-10', '18:00'), ('2027-01-17', '15:00'), ('2027-01-17', '18:00')]), rows('show', d))
+        a.add('shows', '12.05.2024 450 besucher'); a.add('shows', 'Mai 2023'); check('Gewesene mit Datum oder nur Monat', b.sees('#l-shows', 'Mai 2023') and '450 Besucher' in b.t('#l-shows') and 'Gewesen' in b.t('#l-shows'), b.t('#l-shows')); check('Anzahl', '5 geplant, 2 gewesen' in a.t('#s-shows h3'), a.t('#s-shows h3'))
+        n = len(rows('show', d)); a.add('shows', 'quatsch'); check('Ohne Datum wird nichts angelegt', a.p.input_value('#a-shows') == 'quatsch' and len(rows('show', d)) == n); a.p.fill('#a-shows', '')
+        a.add('shows', '07.03.2027 11 uhr'); check('Eingetragene ersetzt die abgeleitete', until(lambda: 'aus Platzmiete' not in a.t('#l-shows')), a.t('#l-shows'))
+        a.p.locator('.row[data-k=shows]', has_text='Mai 2023').locator('.main').click(); check('Monat bleibt Monat', a.p.input_value('#e-date') == 'Mai 2023', a.p.input_value('#e-date')); a.p.fill('#e-date', '14.05.2023'); a.p.fill('#e-time', '15-17'); a.p.fill('#e-note', 'regen'); a.k.press('Control+Enter'); check('Bearbeitet', until(lambda: any((x['date'], x['end'], x['from'], x['to'], x['note']) == ('2023-05-14', '', '15:00', '17:00', 'Regen') for x in rows('show', d))), rows('show', d))
+        a.p.locator('.row[data-k=shows]', has_text='450').locator('.main').focus(); a.k.press('Delete'); check('Gelöscht', until(lambda: not any('450' in x['note'] for x in rows('show', d)))); a.p.click('#toast-u'); check('Zurück', until(lambda: any('450' in x['note'] for x in rows('show', d))))
+        check('Serienmail nennt nur kommende', a.ev(f"shows(S.cards.find(c=>c.id==={d})).days.join()") == '2027-01-10,2027-01-17,2027-03-07', a.ev(f"shows(S.cards.find(c=>c.id==={d})).days.join()"))
+        a.add('people', 'Herr Weber, Stadtwerke Gera, Strom, 0365 555 01'); check('Behörde erkannt', until(lambda: any(x['org'] == 'Stadtwerke Gera' and x['job'] == 'Strom' and x['role'] == '' for x in rows('person', d))), rows('person', d)); check('Ben sieht sie', b.sees('#l-people', 'Stadtwerke Gera'))
+        a.p.locator('.row[data-k=people] .main').first.click(); a.p.fill('#e-org', 'müller gmbh'); a.k.press('Control+Enter'); check('Firma änderbar', until(lambda: rows('person', d)[0]['org'] == 'Müller GmbH'), rows('person', d))
+        a.close(); a.k.press('a'); a.p.fill('#pq', 'müller'); check('In den Kontakten zu finden', a.sees('#pl', 'Müller GmbH'), a.t('#pl')); check('Alles abgeglichen', a.saved())
+
 def serienmail():
     "Serienmail"
     d = api_.place('Mailplatz', 'Dillenburg'); api_.add('person', p=d, anrede='Frau', name='Dr. Eva von der Heide', mail='eva@example.org'); e = api_.place('Ohne Mail', 'Dillenburg'); api_.val(d, api_.field('Platzmiete'), '', '300 € netto, Vorstellung am 10.01.2027 und 17.01.2027')
@@ -183,4 +199,4 @@ def skriptfehler():
     check('Keine Fehler', not errors, errors[:5]); php = [l for l in (open(f'{DIR}/php-error.log').read().splitlines() if os.path.exists(f'{DIR}/php-error.log') else [])]; check('Keine PHP-Fehler', not php, php[:5])
 
 worker_start()
-run([anmelden, anlegen, bearbeiten, verschieben, zu_zweit, funkloch, dateien, einstellungen, serienmail, handy, erster_start, skriptfehler])
+run([anmelden, anlegen, bearbeiten, verschieben, zu_zweit, funkloch, dateien, einstellungen, vorstellungen, serienmail, handy, erster_start, skriptfehler])

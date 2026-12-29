@@ -24,6 +24,7 @@ const IC = {
   dates: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
   people:
     '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.500"/><path d="M2.500 20c.6-4 3.200-6 6.500-6s5.900 2 6.500 6M16 5a3.500 3.500 0 0 1 0 6.500M18 14.500c2 .8 3.200 2.700 3.500 5.500"/></svg>',
+  shows: '<svg viewBox="0 0 24 24"><path d="M4 6h16v4a2 2 0 0 0 0 4v4H4v-4a2 2 0 0 0 0-4zM14 6v2.500M14 11v2M14 15.500V18"/></svg>',
   fields: '<svg viewBox="0 0 24 24"><path d="M17 6.500A7 7 0 1 0 17 17.500M3 10.500h9M3 13.500h9"/></svg>',
   note: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/></svg>',
   files: '<svg viewBox="0 0 24 24"><path d="M14 3H6v18h12V7zM14 3v4h4"/></svg>',
@@ -33,7 +34,16 @@ const IC = {
 };
 const T = (text, done) => ({ id: newId(), text, done: !!done }),
   D = (title, date, from, to) => ({ id: newId(), title, date, from, to: to || '' }),
-  P = (anrede, name, role, tel, mail, job) => ({ id: newId(), anrede, name, role: role || '', tel: tel || '', mail: mail || '', job: job || '' });
+  P = (anrede, name, role, tel, mail, job, org) => ({
+    id: newId(),
+    anrede,
+    name,
+    org: org || '',
+    role: role || '',
+    tel: tel || '',
+    mail: mail || '',
+    job: job || '',
+  });
 const FD = (name, type, o = '') => ({
   name,
   type,
@@ -126,6 +136,7 @@ const PLACES = () => [
   ['files', 'Dateien'],
   ['tags', 'Datei-Tags'],
   ['jobs', 'Zuständig für'],
+  ['orgs', 'Firma / Behörde'],
   ...S.fields.filter(f => /text|info/.test(f.type)).map(f => ['f:' + f.name, f.name]),
 ];
 const terms = k => (S.terms || []).filter(t => t.in.includes(k)),
@@ -136,6 +147,7 @@ const USED = {
   dates: () => S.cards.flatMap(c => c.dates.map(d => d.title)),
   files: () => S.cards.flatMap(c => c.files.map(f => f.name)),
   tags: () => S.cards.flatMap(c => c.files.flatMap(f => f.tags)).filter(t => !/^\d/.test(t)),
+  orgs: () => S.cards.flatMap(c => c.people.map(p => p.org)),
   jobs: () => S.cards.flatMap(c => c.people.flatMap(p => (p.job || '').split(/,\s*/))),
 };
 const usedIn = k => {
@@ -161,9 +173,15 @@ const ex = (t, k) =>
     .reduce((a, x) => kzs(x).reduce((b, q) => b.replace(new RegExp('(?<![\\p{L}\\d])' + rx(q) + '(?![\\p{L}\\d])', 'giu'), x.t), a), t);
 const shorts = l => [...S.terms.filter(t => t.t.toLowerCase() === l), ...S.fields.filter(f => f.name.toLowerCase() === l)].flatMap(kzs);
 const vals = f => (f.type === 'bool' ? ['ja', 'nein'] : /text|info/.test(f.type) ? sug('f:' + f.name) : []);
+// Woran man eine Firma oder Behoerde erkennt; "Amtsleiter" und "Filialleitung Kaufland" sind Positionen
+const ORG =
+    /(?<!\p{L})(?:gmbh|mbh|ag|kg|ohg|gbr|ug|e\.? ?k\.?|e\.? ?v\.?|stadt|stadtwerke|stadtverwaltung|gemeinde|markt|landkreis|kreis|landratsamt|rathaus|bauhof|feuerwehr|polizei|thw|drk|tüv|dekra|rewe|edeka|kaufland|lidl|aldi|penny|norma|obi|hornbach|bauhaus|toom|hagebau|globus|real|marktkauf|ikea|möbel)(?!\p{L})|\p{L}{3,}(?:amt|behörde|werke|verwaltung|verein|verband|verbände|betrieb|betriebe|marketing|gesellschaft|center|centrum|markt|messe)(?!\p{L})/iu,
+  POST =
+    /leit(?:er|ung)|chef|inhaber|meister|bearbeit|sekret|mitarbeit|geschäftsf|vorstand|vorsitz|assistent|beauftragt|verwalter(?!\p{L}|\S)|manager|direktor|prokurist/iu;
+const isOrg = x => !/^(?:insgesamt|gesamt)$/i.test(x) && ((ORG.test(x) && !POST.test(x)) || USED.orgs().some(o => o && o.toLowerCase() === x.toLowerCase()));
 function parsePerson(raw) {
   let t = raw.replace(/\r?\n/g, ', ');
-  const o = { anrede: '', name: '', role: '', tel: '', mail: '' };
+  const o = { anrede: '', name: '', org: '', role: '', tel: '', mail: '' };
   t = t.replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, m => {
     o.mail += (o.mail ? ', ' : '') + m;
     return '';
@@ -183,6 +201,18 @@ function parsePerson(raw) {
     o.anrede = a[1][0].toUpperCase() + a[1].slice(1).toLowerCase();
     n = n.slice(a[0].length);
   }
+  // ohne Anrede kann vorn auch gleich die Firma stehen: "Stadtwerke Mainz, 06131 1" oder "Stadt Mainz, Max Bauer"
+  const org = [];
+  if (!a && n && !VORN.has(n.split(' ')[0].toLowerCase()) && isOrg(n)) {
+    org.push(n);
+    const i = part.findIndex(x => /^(?:herr|frau)\s/i.test(x) || VORN.has(x.split(' ')[0].toLowerCase()));
+    n = i >= 0 ? part.splice(i, 1)[0] : '';
+    const b = n.match(/^(herr|frau)\s+/i);
+    if (b) {
+      o.anrede = cap(b[1].toLowerCase());
+      n = n.slice(b[0].length);
+    }
+  }
   o.name = n;
   const job = [];
   o.role =
@@ -190,13 +220,90 @@ function parsePerson(raw) {
       const m = x.match(/^(?:zuständig(?:keit)?\s*:?\s*(?:für\s+)?|für\s+)(.+)$/i),
         k = jobs().find(j => j.toLowerCase() === ex(x, 'jobs').toLowerCase());
       if (m || k) job.push(m ? m[1] : k);
-      return !m && !k;
+      else if (isOrg(x)) org.push(x);
+      else return true;
+      return false;
     })[0] || '';
   o.job = tidy(job.map(x => ex(x, 'jobs')).join(', '));
   o.name = capName(o.name);
   o.role = tidy(o.role);
+  o.org = orgName(org.join(', '));
   return o;
 }
+// bekannte Schreibweise uebernehmen, sonst Woerter gross und Rechtsformen richtig
+function orgName(t) {
+  t = (t || '').trim();
+  const k = USED.orgs().find(o => o && o.toLowerCase() === t.toLowerCase());
+  if (k) return k;
+  t = t.replace(/(?<!\p{L})(?:rewe|edeka|obi|thw|drk|tüv|sv|tsv|fc|vfb|vfl|tv|sc)(?!\p{L})/giu, x => x.toUpperCase());
+  return capName(t).replace(
+    /(?<!\p{L})(gmbh|mbh|ag|kg|ohg|gbr|ug|co|e\.? ?v\.?|e\.? ?k\.?)(?![\p{L}])/giu,
+    x =>
+      ({ gmbh: 'GmbH', mbh: 'mbH', gbr: 'GbR', ohg: 'OHG', co: 'Co' })[x.toLowerCase()] ||
+      (/^e/i.test(x) ? (/v/i.test(x) ? 'e. V.' : 'e. K.') : x.toUpperCase()),
+  );
+}
+// Vorstellungen: "10.01. + 17.01. 15 Uhr", "17.01. 15 und 18 Uhr", "12.05.2024 ausverkauft", "Mai 2024", "2023"
+const SHOW = /^(?:vorstellung(?:en)?|shows?|gastspiel)(?!\p{L})|(?:vorstellung|show)$/iu;
+function parseShows(raw) {
+  let t = ' ' + raw + ' ',
+    items = [];
+  const gs = findDates(t);
+  if (gs.length) {
+    items = gs.flatMap(g => g.items.map(o => ({ date: o.from, end: o.to || '' })));
+    [...gs].reverse().forEach(g => (t = t.slice(0, g.i) + ' ' + t.slice(g.i + g.len)));
+  } else {
+    const spots = [...t.matchAll(new RegExp('(?<!\\p{L})(' + MON.join('|') + ')\\s+((?:19|20)\\d\\d)(?!\\d)', 'giu'))],
+      ms = spots.length ? spots : [...t.matchAll(/(?<![\p{L}\d.,])()((?:19|20)\d\d)(?![\d.,:]|\s*(?:besucher|zuschauer|leute|karten|tickets|€|euro))/giu)];
+    if (ms.length) {
+      items = ms.map(m => {
+        const y = +m[2],
+          k = m[1] ? monNo(0, m[1]) : 0;
+        return { date: `${y}-${p2(k || 1)}-01`, end: ymd(new Date(y, k || 12, 0)) };
+      });
+      ms.forEach(m => (t = t.replace(m[0], ' ')));
+    } else {
+      const d = parseDate(raw);
+      if (d.own) return { items: [{ date: d.date, end: '', from: d.from, to: d.to }], note: showNote(d.title) };
+    }
+  }
+  const H = '(\\d{1,2})(?:[:.](\\d{2}))?',
+    at = (h, m) => (+h < 24 && +(m || 0) < 60 ? p2(h) + ':' + p2(m || 0) : '');
+  let times = [],
+    m =
+      t.match(new RegExp('\\s(?:von\\s+)?' + H + '\\s*(?:-|–|bis)\\s*' + H + '\\s*(?:uhr|h)(?=[\\s,])', 'i')) ||
+      t.match(/\s(\d{1,2}):(\d{2})\s*(?:-|–|bis)\s*(\d{1,2}):(\d{2})(?=[\s,])/);
+  if (m) times = [[at(m[1], m[2]), at(m[3], m[4])]];
+  else if (
+    (m =
+      t.match(new RegExp('\\s(?:um\\s+|jeweils\\s+)*' + H + '(?:\\s*(?:uhr)?\\s*(?:,|\\+|und|&|/)\\s*' + H + ')*\\s*(?:uhr|h)(?=[\\s,])', 'i')) ||
+      t.match(/\s(?:um\s+)?\d{1,2}:\d{2}(?:\s*(?:,|\+|und|&|\/)\s*\d{1,2}:\d{2})*(?=[\s,])/i))
+  )
+    times = [...m[0].matchAll(new RegExp(H, 'g'))].map(x => [at(x[1], x[2]), '']);
+  times = times.filter(x => x[0]);
+  if (m && times.length) t = t.replace(m[0], ' ');
+  if (!times.length) times = [['', '']];
+  return {
+    items: items.flatMap(o => (o.end ? [{ ...o, from: times[0][0], to: times[0][1] }] : times.map(([from, to]) => ({ ...o, from, to })))),
+    note: showNote(t),
+  };
+}
+const showNote = t =>
+  tidy(
+    t
+      .replace(/(?<!\p{L})(?:\d+\s+)?(?:vorstellung(?:en)?|shows?|gastspiel|termin)(?!\p{L})/giu, ' ')
+      .replace(/\s+/g, ' ')
+      .replace(/^(?:[\s,;:+–-]|(?:am|um|und|vom|ab|jeweils|(?:mo|di|mi|do|fr|sa|so)\.?)(?=\s|$))+|(?:[\s,;:+–-]|\s(?:am|um|im|und|vom|ab|jeweils))+$/gi, ''),
+  );
+// nur ungefaehr bekannt: ganzer Monat oder ganzes Jahr
+const fuzzy = d => {
+  if (!d.end || !d.date.endsWith('-01')) return '';
+  const y = +d.date.slice(0, 4),
+    m = +d.date.slice(5, 7);
+  return d.end === ymd(new Date(y, m, 0)) ? `${MON[m - 1]} ${y}` : m === 1 && d.end === `${y}-12-31` ? String(y) : '';
+};
+const showDay = d => fuzzy(d) || nice(d.date) + (d.end ? ' bis ' + nice(d.end) : ''),
+  firm = c => c.shows.filter(d => !fuzzy(d));
 function parseDate(raw, strict) {
   let t = ' ' + raw + ' ',
     date = '',
@@ -502,7 +609,9 @@ function plan(c) {
   const events = [],
     spans = [],
     showDays = new Set();
-  const add = (date, title, kind) => events.push({ date, title, kind, from: '', c });
+  const add = (date, title, kind, src) => events.push({ date, title, kind, from: '', c, src }),
+    mine = firm(c),
+    has = d => mine.some(s => s.date <= d && (s.end || s.date) >= d);
   S.fields
     .filter(f => f.type === 'info' && RENT.test(f.name) && !DEP.test(f.name) && c.f[f.name])
     .forEach(f => {
@@ -514,16 +623,16 @@ function plan(c) {
         if (!own) return;
         g.items.forEach(o => {
           if (o.to) {
-            spans.push({ from: o.from, to: o.to, title: 'Gastspiel', kind: 'show', c });
+            if (!has(o.from) && !has(o.to)) spans.push({ from: o.from, to: o.to, title: 'Gastspiel', kind: 'show', c, src: f.name });
             showDays.add(o.to);
           } else {
             showDays.add(o.from);
-            if (!c.dates.some(d => d.date === o.from && /show|vorstellung/i.test(d.title))) add(o.from, 'Vorstellung', 'show');
+            if (!has(o.from)) add(o.from, 'Vorstellung', 'show', f.name);
           }
         });
       });
     });
-  c.dates.filter(d => /show|vorstellung/i.test(d.title)).forEach(d => showDays.add(d.date));
+  mine.forEach(d => showDays.add(d.end || d.date));
   const last = [...showDays].sort().at(-1) || '';
   S.fields
     .filter(f => PLAK(f.name) && c.f[f.name])

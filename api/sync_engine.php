@@ -54,6 +54,9 @@ function dav_desired(PDO $pdo, string $type, array $cfg): array
         $put = function (string $uid, int $id, array $ev) use (&$out): void { $ev['uid'] = $uid; $out[$uid] = ['id' => $id, 'label' => $ev['summary'], 'event' => $ev, 'hash' => hash('sha256', build_calendar([$ev], 'x'))]; };
         foreach ($pdo->query("SELECT x.*, p.kind, p.city, p.place FROM events x$from")->fetchAll() as $a)
             $put("termin-{$a['id']}@eventorg", (int)$a['id'], ['summary' => $place($a) . ': ' . $a['title']] + dav_when($a['date'], (string)$a['end_date'], $a['time_from'], $a['time_to']));
+        // Vorstellungen; nur ungefaehre Angaben ("Mai 2024": ganzer Monat oder ganzes Jahr) gehoeren nicht in den Kalender
+        foreach ($pdo->query("SELECT x.*, p.kind, p.city, p.place FROM shows x$from AND NOT (x.end_date IS NOT NULL AND DAY(x.date) = 1 AND x.end_date IN (LAST_DAY(x.date), LAST_DAY(x.date + INTERVAL 11 MONTH)))")->fetchAll() as $a)
+            $put("vorstellung-{$a['id']}@eventorg", (int)$a['id'], ['summary' => $place($a) . ': Vorstellung' . ($a['note'] !== '' ? " ({$a['note']})" : '')] + dav_when($a['date'], (string)$a['end_date'], $a['time_from'], $a['time_to']));
         // offene Aufgaben mit Frist
         foreach ($pdo->query("SELECT x.*, p.kind, p.city, p.place FROM tasks x$from AND x.done = 0 AND x.due IS NOT NULL")->fetchAll() as $a)
             $put("frist-{$a['id']}@eventorg", (int)$a['id'], ['summary' => ($a['due_by'] ? 'Frist: ' : 'Aufgabe: ') . $a['text'] . ' (' . $place($a) . ')'] + dav_when($a['due'], '', $a['time_from'], $a['time_to']));
@@ -73,7 +76,7 @@ function dav_desired(PDO $pdo, string $type, array $cfg): array
         [$vor, $nach] = split_name($c['name']);
         if ($vor === '' && $nach !== '' && in_array($c['anrede'], ['Herr', 'Frau'], true)) $vor = $c['anrede'];
         $title = implode(', ', array_filter([$c['role'], $c['job']]));
-        $body = build_vcard($uid, $vor, $nach, $place($c), $title, $phones, $emails, '');
+        $body = build_vcard($uid, $vor, $nach, $place($c), $title, $phones, $emails, '', (string)$c['org']);
         $out[$uid] = ['id' => (int)$c['id'], 'label' => $c['name'] ?: 'Kontakt', 'body' => $body, 'hash' => hash('sha256', $body)];
     }
     return $out;

@@ -31,6 +31,8 @@ def arten():
     plan = {'events': [{'date': '2027-07-10', 'title': 'Vorstellung', 'kind': 'show'}, {'date': '2027-07-17', 'title': 'Plakate einsammeln', 'kind': 'plak'}], 'spans': [{'from': '2027-07-01', 'to': '2027-07-17', 'title': 'Plakate hängen', 'kind': 'plak'}], 'last': '2027-07-17'}
     c.set('place', card, plan=[None, plan]); ps = lambda: [v for f, v in dav_files().items() if f.startswith('plan-')]; check('Vorstellung, Einsammeln und Zeitraum', until(lambda: len(ps()) == 3) and any('Plakate hängen' in v and 'DTEND;VALUE=DATE:20270718' in v for v in ps()), ps())
     c.set('place', card, plan=[None, {'events': [], 'spans': [], 'last': ''}]); check('Plan geleert: alles wieder weg', until(lambda: not ps()))
+    v = c.add('show', p=card, date='2027-08-01', note='Abendshow', **{'from': '18:00'}); f = c.add('show', p=card, date='2024-05-01', end='2024-05-31'); f2 = c.add('show', p=card, date='2023-01-01', end='2023-12-31'); vs = lambda i: dav_files().get(f'vorstellung-{i}@eventorg.ics', ''); check('eingetragene Vorstellung', until(lambda: 'Vorstellung (Abendshow)' in vs(v) and 'DTSTART:20270801T180000' in vs(v)), vs(v)); time.sleep(3); check('ungefaehre Angaben nicht im Kalender', vs(f) == '' == vs(f2))
+    o = c.add('person', p=card, org='Müller; GmbH', tel='5'); check('Firma auf dem Handy, Platz als Abteilung', until(lambda: 'ORG:Müller\\; GmbH;Mainz - Messe' in vcf(o) and 'FN:Müller' in vcf(o)), vcf(o))
     s = c.add('place', kind='city', city='Mainz', place=''); z = c.add('person', p=s, name='Amt', tel='1'); check('Kontakt der ganzen Stadt', until(lambda: 'ORG:Mainz' in vcf(z)), vcf(z))
 
 def spalten():

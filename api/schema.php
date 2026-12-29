@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 // Automatische Datenbank-Anpassungen. Laeuft bei jedem Verbindungsaufbau (eine kleine Abfrage) und hebt aeltere
 // Datenbanken selbststaendig auf den aktuellen Stand - keine Handarbeit noetig. Alle Schritte sind wiederholbar.
-const SCHEMA_VERSION = 30;
+const SCHEMA_VERSION = 31;
 require_once __DIR__ . '/defaults.php';
 
 function ensure_schema(PDO $pdo): void
@@ -17,9 +17,10 @@ function ensure_schema(PDO $pdo): void
         $v = (int)$pdo->query('SELECT version FROM schema_version')->fetchColumn();
         if ($v >= SCHEMA_VERSION) return;
         if ($v < 29) schema_29($pdo);
-        schema_30_tables($pdo);
+        if ($v < 30) schema_30_tables($pdo);
+        schema_31_tables($pdo);
         $pdo->beginTransaction();
-        try { schema_30_data($pdo); $pdo->exec('DELETE FROM schema_version'); $pdo->exec('INSERT INTO schema_version (version) VALUES (' . SCHEMA_VERSION . ')'); $pdo->commit(); }
+        try { if ($v < 30) schema_30_data($pdo); schema_31_data($pdo); $pdo->exec('DELETE FROM schema_version'); $pdo->exec('INSERT INTO schema_version (version) VALUES (' . SCHEMA_VERSION . ')'); $pdo->commit(); }
         catch (Throwable $e) { if ($pdo->inTransaction()) $pdo->rollBack(); throw $e; }
     } finally { $pdo->query("SELECT RELEASE_LOCK('kanban_schema')")->fetchColumn(); }
 }
@@ -167,4 +168,22 @@ function schema_30_data(PDO $pdo): void
     }
     foreach ($notes as $p => $n) if ($n) $pdo->prepare('UPDATE places SET note = ? WHERE id = ?')->execute([implode("\n", $n), $p]);
     $pdo->exec("INSERT INTO journal (created_at, username, place_id, label, text) SELECT h.created_at, h.username, p.id, CONCAT(p.city, ' – ', p.place), h.text FROM history h JOIN places p ON h.entity_type = 'card' AND p.id = h.entity_id AND p.kind = 'place' ORDER BY h.id");
+}
+
+// ---------- 0.2.1: Firma/Behoerde bei Kontakten, Vorstellungen als eigene Liste je Platz ----------
+function schema_31_tables(PDO $pdo): void
+{
+    $pdo->exec("ALTER TABLE people ADD COLUMN IF NOT EXISTS org VARCHAR(200) NOT NULL DEFAULT ''");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS shows (id INT AUTO_INCREMENT PRIMARY KEY, place_id INT NOT NULL, FOREIGN KEY (place_id) REFERENCES places(id) ON DELETE CASCADE, date DATE NOT NULL, end_date DATE NULL, time_from VARCHAR(5) NOT NULL DEFAULT '', time_to VARCHAR(5) NOT NULL DEFAULT '', note VARCHAR(500) NOT NULL DEFAULT '', deleted_at DATETIME NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+}
+// Bisher standen Vorstellungen als normale Termine da ("Vorstellung", "Show Abend"): in die neue Liste umziehen
+function schema_31_data(PDO $pdo): void
+{
+    $del = $pdo->prepare('DELETE FROM events WHERE id = ?');
+    $ins = $pdo->prepare('INSERT INTO shows (place_id, date, end_date, time_from, time_to, note) VALUES (?, ?, ?, ?, ?, ?)');
+    foreach ($pdo->query("SELECT x.* FROM events x JOIN places p ON p.id = x.place_id AND p.kind = 'place' WHERE x.deleted_at IS NULL ORDER BY x.id")->fetchAll() as $e) {
+        if (!preg_match('/^(?:vorstellung(?:en)?|shows?|gastspiel)(?!\p{L})|(?:vorstellung|show)$/iu', trim($e['title']))) continue;
+        $ins->execute([$e['place_id'], $e['date'], $e['end_date'], $e['time_from'], $e['time_to'], trim((string)preg_replace('/^(?:vorstellung(?:en)?|shows?|gastspiel)(?!\p{L})[\s,:–-]*/iu', '', trim($e['title'])))]);
+        $del->execute([$e['id']]);
+    }
 }

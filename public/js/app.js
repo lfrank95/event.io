@@ -37,9 +37,9 @@ function draw() {
               .map(x => {
                 const o = x.tasks.filter(t => !t.done).length,
                   pl = plan(x),
-                  d = [...x.dates, ...pl.events.filter(e => e.kind === 'show')]
+                  d = [...x.dates, ...firm(x).map(e => ({ ...e, kind: 'show' })), ...pl.events.filter(e => e.kind === 'show')]
                     .filter(e => (e.end || e.date) >= off(0))
-                    .sort((a, b) => a.date.localeCompare(b.date))[0];
+                    .sort((a, b) => (a.date + a.from).localeCompare(b.date + b.from))[0];
                 LAST = pl.last;
                 return `<button class="card" data-card="${x.id}"><span class="ttl"><span>${esc(x.place)}</span>${S.sort === 'recent' ? `<i title="zuletzt bearbeitet">${age(x.at)}</i>` : ''}</span><span class="kc">${[...(n => (n ? [bdg(n + ' überfällig', 'no2')] : []))(x.tasks.filter(late).length), o ? bdg(o + ' offen', 'todo') : x.tasks.length ? bdg('alles erledigt', 'ok') : '', d ? bdg((d.kind ? 'Vorstellung ' : '') + nice(d.date) + (d.from ? ', ' + d.from : ''), 'dat') : '', ...S.fields.filter(q => q.board && fmt(q.type, x.f[q.name])).map(q => bdg(esc(q.name) + ' ' + esc(brief(q, x.f[q.name])), 'eur'))].join('') || '<small>noch leer</small>'}</span>${x.tasks.length ? `<span class="prog" aria-hidden="true"><i style="width:${((x.tasks.length - o) / x.tasks.length) * 100}%"></i></span>` : ''}</button>`;
               })
@@ -83,14 +83,26 @@ function draw() {
   m.setDate(1);
   m.setMonth(m.getMonth() + month);
   const key = ymd(m).slice(0, 7),
-    pls = S.cards.filter(c => COLS[c.col] && !COLS[c.col][2]).map(plan),
+    inCal = S.cards.filter(c => COLS[c.col] && !COLS[c.col][2]),
+    pls = inCal.map(plan),
+    showT = d => 'Vorstellung' + (d.note ? ` (${d.note})` : ''),
     spans = [
       ...pls.flatMap(x => x.spans),
+      ...inCal.flatMap(c =>
+        firm(c)
+          .filter(d => d.end)
+          .map(d => ({ from: d.date, to: d.end, title: esc(showT(d)), kind: 'show', c })),
+      ),
       ...S.cards.flatMap(c => c.dates.filter(d => d.end).map(d => ({ from: d.date, to: d.end, title: esc(d.title), kind: 'dt', c }))),
     ],
     all = [
       ...S.cards.flatMap(c => c.tasks.filter(t => t.date && !t.done).map(t => ({ ...t, title: t.text, kind: 'todo', c, sub: late(t) ? 'überfällig' : '' }))),
-      ...S.cards.flatMap(c => c.dates.filter(d => !d.end || innerWidth < 820).map(d => ({ ...d, c, kind: /show|vorstellung/i.test(d.title) ? 'show' : '' }))),
+      ...S.cards.flatMap(c => c.dates.filter(d => !d.end || innerWidth < 820).map(d => ({ ...d, c, kind: '' }))),
+      ...inCal.flatMap(c =>
+        firm(c)
+          .filter(d => !d.end || innerWidth < 820)
+          .map(d => ({ ...d, title: showT(d), c, kind: 'show' })),
+      ),
       ...pls.flatMap(x => x.events),
     ].sort((a, b) => (a.date + a.from).localeCompare(b.date + b.from)),
     ev = all.filter(d => d.date.startsWith(key));
@@ -223,32 +235,62 @@ function drawCard() {
       line(
         'dates',
         d,
-        `${/^show\b/i.test(d.title) ? '<span class="tag">Show</span>' + esc(d.title.replace(/^show\b\s*/i, '')) : esc(d.title)}<span class="kc">${bdg(nice(d.date) + (d.end ? ' bis ' + nice(d.end) : ''), 'dat')}${d.from ? bdg(d.from + (d.to ? ' bis ' + d.to : '') + ' Uhr') : ''}</span>`,
+        `${esc(d.title)}<span class="kc">${bdg(nice(d.date) + (d.end ? ' bis ' + nice(d.end) : ''), 'dat')}${d.from ? bdg(d.from + (d.to ? ' bis ' + d.to : '') + ' Uhr') : ''}</span>`,
       ),
     )
     .join('');
+  drawShows(c, line);
   drawFields();
   $('l-people').innerHTML = c.people
     .map(p =>
       line(
         'people',
         p,
-        `${esc([p.anrede, p.name].filter(Boolean).join(' ')) || 'Ohne Namen'}${
-          p.job || p.main || p.role
+        `${esc([p.anrede, p.name].filter(Boolean).join(' ') || p.org) || 'Ohne Namen'}${
+          p.job || p.main || p.role || (p.org && p.name)
             ? `<span class="kc">${p.main ? bdg('Hauptkontakt', 'ok') : ''}${p.job
                 .split(/,\s*/)
                 .filter(Boolean)
                 .map(x => bdg(esc(x), 'zu'))
-                .join('')}${p.role ? bdg(esc(p.role)) : ''}</span>`
+                .join('')}${p.org && p.name ? bdg(esc(p.org), 'org') : ''}${p.role ? bdg(esc(p.role)) : ''}</span>`
             : ''
         }`,
         p.tel || p.mail ? `<div class="chips">${reach(p)}</div>` : '',
-        `<span class="av" aria-hidden="true">${initials(p.name)}</span>`,
+        `<span class="av" aria-hidden="true">${initials(p.name || p.org)}</span>`,
       ),
     )
     .join('');
   if (edit?.k === 'files') wireFile();
-  if (edit?.k === 'people') combo($('e-job'), jobIdeas($('e-job')), () => $('e-job').focus());
+  if (edit?.k === 'people') {
+    combo($('e-job'), jobIdeas($('e-job')), () => $('e-job').focus());
+    combo($('e-org'), orgIdeas, () => $('e-org').focus());
+  }
+}
+// Geplantes zuerst (naechste oben), darunter Gewesenes (letzte oben). Was in der Platzmiete steht, erscheint von selbst mit.
+let allPast = false;
+function drawShows(c, line) {
+  const pl = plan(c),
+    today = off(0),
+    all = [
+      ...c.shows,
+      ...pl.events.filter(e => e.kind === 'show').map(e => ({ date: e.date, end: '', from: '', note: '', src: e.src })),
+      ...pl.spans.filter(e => e.kind === 'show').map(e => ({ date: e.from, end: e.to, from: '', note: '', src: e.src })),
+    ].sort((a, b) => (a.date + a.from).localeCompare(b.date + b.from)),
+    next = all.filter(d => (d.end || d.date) >= today),
+    past = all.filter(d => (d.end || d.date) < today).reverse(),
+    row = (d, old) => {
+      const main = `${esc(showDay(d))}${d.from || d.note || d.src ? `<span class="kc">${d.from ? bdg(d.from + (d.to ? ' bis ' + d.to : '') + ' Uhr', 'dat') : ''}${d.note ? bdg(esc(d.note)) : ''}${d.src ? bdg('aus ' + esc(d.src)) : ''}</span>` : ''}`;
+      return d.src
+        ? `<li class="row ${old ? 'old' : ''}"><button class="flat main" data-src="${esc(d.src)}">${main}</button></li>`
+        : line('shows', d, main, '', '', old ? 'old' : '');
+    },
+    few = allPast || past.length <= 4 ? past : past.slice(0, 3);
+  $('w-n2').textContent = [next.length && next.length + ' geplant', past.length && past.length + ' gewesen'].filter(Boolean).join(', ');
+  $('l-shows').innerHTML =
+    next.map(d => row(d)).join('') +
+    (past.length
+      ? `<li class="sub">Gewesen</li>${few.map(d => row(d, 1)).join('')}${few.length < past.length ? `<li><button class="flat small" data-past>Alle ${past.length} zeigen</button></li>` : ''}`
+      : '');
 }
 let fe = null,
   feBase = '';
@@ -305,11 +347,13 @@ function drawFields() {
   $('jump').innerHTML = [
     ['tasks', 'Aufgaben', c.tasks.filter(t => !t.done).length],
     ['dates', 'Termine', c.dates.length],
+    ['shows', 'Vorstellungen', c.shows.length],
     ['people', 'Kontakte', c.people.length],
     ['fields', 'Details', Object.values(c.f).filter(v => v !== '' && v !== undefined).length],
     ['note', 'Notiz', 0],
     ['files', 'Dateien', c.files.length],
   ]
+    .filter(([k]) => !isCity(c) || !/shows|fields/.test(k))
     .map(([k, t, n]) => `<button data-j="${k}">${t}${n ? ` <span class="dim">${n}</span>` : ''}</button>`)
     .join('');
 }
@@ -630,7 +674,7 @@ $('jump').onclick = e => {
   const b = e.target.closest('[data-j]');
   if (b) $('s-' + b.dataset.j).scrollIntoView({ block: 'start' });
 };
-['tasks', 'dates', 'people', 'fields', 'note', 'files'].forEach(k =>
+['tasks', 'dates', 'shows', 'people', 'fields', 'note', 'files'].forEach(k =>
   document.querySelector('#s-' + k + ' h3').insertAdjacentHTML('afterbegin', `<span class="hi">${IC[k]}</span>`),
 );
 function drawStat() {
@@ -650,15 +694,22 @@ function editor(k, o) {
           ? fld('title', 'Titel', o.title, 1) +
             fld('date', 'Datum', dmy(o.date) + (o.end ? ' bis ' + dmy(o.end) : ''), 0, 'inputmode="decimal"') +
             fld('time', 'Zeit', o.from + (o.to ? '-' + o.to : ''), 0, 'placeholder="14 oder 14-16"')
-          : fld('anrede', 'Anrede', o.anrede, 0) +
-            fld('name', 'Name', o.name) +
-            fld('role', 'Position', o.role) +
-            '<div class="cb">' +
-            fld('job', 'Zuständig für', o.job, 0, 'placeholder="Strom, Wasser" role="combobox"') +
-            '</div>' +
-            fld('tel', 'Telefon <span class="small">(mehrere mit Komma)</span>', o.tel, 0, 'type="tel"') +
-            fld('mail', 'E-Mail <span class="small">(mehrere mit Komma)</span>', o.mail, 1, 'inputmode="email"') +
-            `<label class="w mit"><input type="checkbox" id="e-main" style="width:22px;min-height:22px;margin:0;accent-color:var(--acc)" ${o.main ? 'checked' : ''}>Hauptkontakt, bekommt die Serienmail</label>`;
+          : k === 'shows'
+            ? fld('date', 'Datum', fuzzy(o) || dmy(o.date) + (o.end ? ' bis ' + dmy(o.end) : ''), 0) +
+              fld('time', 'Zeit', o.from + (o.to ? '-' + o.to : ''), 0, 'placeholder="15 oder 15-17"') +
+              fld('note', 'Notiz', o.note, 1, 'placeholder="450 Besucher, Regen"')
+            : fld('anrede', 'Anrede', o.anrede, 0) +
+              fld('name', 'Name', o.name) +
+              '<div class="cb">' +
+              fld('org', 'Firma / Behörde', o.org, 0, 'placeholder="Stadtwerke Mainz" role="combobox"') +
+              '</div>' +
+              fld('role', 'Position', o.role) +
+              '<div class="cb">' +
+              fld('job', 'Zuständig für', o.job, 0, 'placeholder="Strom, Wasser" role="combobox"') +
+              '</div>' +
+              fld('tel', 'Telefon <span class="small">(mehrere mit Komma)</span>', o.tel, 0, 'type="tel"') +
+              fld('mail', 'E-Mail <span class="small">(mehrere mit Komma)</span>', o.mail, 1, 'inputmode="email"') +
+              `<label class="w mit"><input type="checkbox" id="e-main" style="width:22px;min-height:22px;margin:0;accent-color:var(--acc)" ${o.main ? 'checked' : ''}>Hauptkontakt, bekommt die Serienmail</label>`;
   return `<li class="edit"><form id="f-edit" autocomplete="off" novalidate><div class="g">${f}</div><p class="hint" id="h-edit"></p><div class="act"><button type="button" class="flat" id="e-del" style="color:var(--red);margin-right:auto">Löschen</button><button type="button" id="e-esc">Verwerfen</button><button class="go">Fertig</button></div></form></li>`;
 }
 const rowBtn = (k, id) => [...document.querySelectorAll(`.row[data-k="${k}"]`)].find(x => x.dataset.id === String(id))?.querySelector('.main');
@@ -681,6 +732,7 @@ function toast(t, undo, label = 'Rückgängig') {
 }
 function openCard(id) {
   open = +id;
+  allPast = false;
   sendView();
   edit = null;
   fe = null;
@@ -751,12 +803,24 @@ function applyEdit() {
   } else if (edit.k === 'tasks') {
     if (v('text')) Object.assign(o, parseTask(v('text')));
   } else if (edit.k === 'people') {
-    for (const i of ['anrede', 'name', 'role', 'job', 'tel', 'mail']) o[i] = i === 'name' || i === 'anrede' ? capName(v(i)) : i === 'role' || i === 'job' ? tidy(v(i)) : v(i);
+    for (const i of ['anrede', 'name', 'org', 'role', 'job', 'tel', 'mail'])
+      o[i] = i === 'org' ? orgName(v(i)) : i === 'name' || i === 'anrede' ? capName(v(i)) : i === 'role' || i === 'job' ? tidy(v(i)) : v(i);
     o.main = $('e-main').checked;
     if (o.main && !edit.base.main)
       card().people.forEach(p => {
         if (p !== real) p.main = false;
       });
+  } else if (edit.k === 'shows') {
+    const a = parseShows(v('date')).items[0],
+      tm = v('time') ? parseDate(v('time').replace(/^(\d{1,2})$/, '$1 uhr')) : { from: '', to: '' };
+    if (!a || (v('time') && !tm.from)) {
+      $('h-edit').textContent = 'Datum oder Zeit nicht erkannt. Beispiel: 10.1. und 15 oder 15-17. Früher geht auch nur „Mai 2024“.';
+      $('h-edit').classList.add('bad');
+      return false;
+    }
+    $('h-edit').textContent = '';
+    $('h-edit').classList.remove('bad');
+    Object.assign(o, { date: a.date, end: a.end, from: tm.from, to: tm.to, note: tidy(v('note')) });
   } else {
     const a = parseDate(v('date')),
       tm = v('time').replace(/^(\d{1,2})$/, '$1 uhr'),
@@ -789,7 +853,11 @@ $('card').addEventListener('input', e => {
     const d = parseTask(e.target.value);
     h.innerHTML = d.date ? `<b>${esc(d.text)}</b>, fällig ${taskWhen(d)}` : '';
   }
-  if (e.target.id === 'e-date') {
+  if (e.target.id === 'e-date' && edit.k === 'shows') {
+    const d = parseShows(e.target.value).items[0];
+    h.classList.remove('bad');
+    h.textContent = d ? showDay(d) : '';
+  } else if (e.target.id === 'e-date') {
     const d = parseDate(e.target.value);
     h.classList.remove('bad');
     h.textContent = d.own ? nice(d.items[0].from) + (d.items[0].to ? ' bis ' + nice(d.items[0].to) : '') : '';
@@ -841,7 +909,8 @@ function hint(k) {
     h.textContent = {
       tasks: '',
       dates: 'Einfach schreiben: „morgen 9:30 Telefonat“ oder „5.1.' + day(off(8)).getFullYear() + ' 14-16 Uhr Begehung“. Das Jahr kommt von selbst dazu.',
-      people: 'Am Ende dazuschreiben, wofür: „Herr Weber, Stadtwerke, Strom“.',
+      shows: 'Auch mehrere: „10.1. + 17.1. 15 und 18 Uhr“. Frühere mit Jahr: „12.05.2024 ausverkauft“ oder nur „Mai 2024“.',
+      people: 'Firma oder Behörde und wofür einfach dazuschreiben: „Herr Weber, Stadtwerke, Strom“.',
       fields:
         'Feld und Wert in einem: „Plakatierung 50 din a1 50 cent pro plakat pro tag 1.6. bis 14.6.“ oder „Kaution 1500 + Miete 1000 netto“. Neue Felder entstehen von selbst.',
     }[k];
@@ -857,6 +926,12 @@ function hint(k) {
       ? `${d.items.length > 1 ? d.items.length + ' Termine' : 'Wird'}: <b>${esc(d.title)}</b>, ${d.items.map(o => when({ ...d, date: o.from, end: o.to })).join(' und ')}`
       : 'Wann? Zum Beispiel „Di 14 Uhr“ dazuschreiben.';
   }
+  if (k === 'shows') {
+    const d = parseShows(v);
+    h.innerHTML = d.items.length
+      ? `${d.items.length > 1 ? d.items.length + ' Vorstellungen' : 'Wird'}: <b>${d.items.map(o => esc(showDay(o)) + (o.from ? ', ' + o.from + (o.to ? '–' + o.to : '') + ' Uhr' : '')).join('</b> und <b>')}</b>${d.note ? ', ' + esc(d.note) : ''}`
+      : 'Wann? Zum Beispiel „10.1. 15 Uhr“ oder „Mai 2024“.';
+  }
   if (k === 'fields')
     h.innerHTML = parseFields(v)
       .map(d => {
@@ -870,7 +945,7 @@ function hint(k) {
     const p = parsePerson(v);
     h.innerHTML =
       'Erkannt: ' +
-      [[p.anrede, p.name].filter(Boolean).join(' '), p.role, p.job && 'zuständig für ' + p.job, p.tel, p.mail]
+      [[p.anrede, p.name].filter(Boolean).join(' '), p.org, p.role, p.job && 'zuständig für ' + p.job, p.tel, p.mail]
         .filter(Boolean)
         .map(x => `<b>${esc(x)}</b>`)
         .join(' · ');
@@ -890,11 +965,24 @@ function add(k) {
       $('h-dates').classList.add('bad');
       return;
     }
-    d.items.forEach(o => c.dates.push({ ...D(d.title, o.from, d.from, d.to), end: o.to }));
+    // "3.2. 15 Uhr Vorstellung" gehoert zu den Vorstellungen, auch wenn es hier getippt wurde
+    if (SHOW.test(d.title) && !isCity(c)) {
+      const s = parseShows(v);
+      s.items.forEach(o => c.shows.push({ id: newId(), ...o, note: s.note }));
+      toast('Steht jetzt bei den Vorstellungen');
+    } else d.items.forEach(o => c.dates.push({ ...D(d.title, o.from, d.from, d.to), end: o.to }));
+  }
+  if (k === 'shows') {
+    const d = parseShows(v);
+    if (!d.items.length) {
+      $('h-shows').classList.add('bad');
+      return;
+    }
+    d.items.forEach(o => c.shows.push({ id: newId(), ...o, note: d.note }));
   }
   if (k === 'people') {
     const p = parsePerson(v);
-    c.people.push(P(p.anrede, p.name, p.role, p.tel, p.mail, p.job));
+    c.people.push(P(p.anrede, p.name, p.role, p.tel, p.mail, p.job, p.org));
   }
   if (k === 'fields') {
     const all = parseFields(v);
@@ -931,7 +1019,7 @@ function add(k) {
   i.scrollIntoView({ block: 'nearest' });
 }
 /* ---- Neue Anfrage ---- */
-const NF = ['city', 'place', 'name', 'role', 'job', 'tel', 'mail'];
+const NF = ['city', 'place', 'name', 'org', 'role', 'job', 'tel', 'mail'];
 let newCol = 0;
 function openNew(col) {
   newCol = +col || 0;
@@ -956,13 +1044,14 @@ function autoNew() {
   if (!d.city || !d.place) return false;
   d.city = cities().find(x => x.toLowerCase() === d.city.toLowerCase()) || capName(d.city);
   d.place = capName(d.place);
+  d.org = orgName(d.org);
   d.role = tidy(d.role);
   d.job = tidy(d.job);
   const p = parsePerson(d.name),
-    has = d.name || d.tel || d.mail || d.job || d.role,
-    who = has ? [P(p.anrede, p.name, d.role || p.role, d.tel || p.tel, d.mail || p.mail, d.job || p.job)] : [];
+    has = d.name || d.org || d.tel || d.mail || d.job || d.role,
+    who = has ? [P(p.anrede, p.name, d.role || p.role, d.tel || p.tel, d.mail || p.mail, d.job || p.job, d.org || p.org)] : [];
   if (!fresh) {
-    fresh = { id: newId(), at: stamp(), city: d.city, place: d.place, col: newCol, tasks: [], dates: [], f: {}, note: '', files: [], people: who };
+    fresh = { id: newId(), at: stamp(), city: d.city, place: d.place, col: newCol, tasks: [], dates: [], shows: [], f: {}, note: '', files: [], people: who };
     S.cards.push(fresh);
     const twin = S.cards.find(c => c !== fresh && c.city === d.city && c.place.toLowerCase() === d.place.toLowerCase());
     $('n-hint').textContent = twin
@@ -1016,6 +1105,7 @@ function openFields(city) {
 function fillPerson(raw) {
   const p = parsePerson(raw);
   $('n-name').value = [p.anrede, p.name].filter(Boolean).join(' ');
+  if (p.org) $('n-org').value = p.org;
   if (p.role) $('n-role').value = p.role;
   if (p.job) $('n-job').value = p.job;
   if (p.tel) $('n-tel').value = p.tel;
@@ -1171,6 +1261,9 @@ function jobIdeas(i) {
   o.open = true;
   return o;
 }
+const orgIdeas = () => sug('orgs');
+orgIdeas.open = true;
+combo($('n-org'), orgIdeas, () => $('n-org').focus());
 combo($('n-job'), jobIdeas($('n-job')), () => $('n-job').focus());
 const di = $('a-dates'),
   dIdeas = () => sug('dates').map(x => di.value.slice(0, dIdeas.cut()) + x);
@@ -1183,7 +1276,7 @@ combo(di, dIdeas, again(di));
 const pi = $('a-people'),
   pIdeas = () => {
     const c = pIdeas.cut();
-    return c ? jobs().map(j => pi.value.slice(0, c) + j) : [];
+    return c ? [...jobs(), ...sug('orgs')].map(j => pi.value.slice(0, c) + j) : [];
   };
 pIdeas.cut = () => lastCut(pi.value, /,\s*(?:(?:zuständig\s+)?für\s+)?/gi);
 combo(pi, pIdeas, again(pi));
@@ -1252,7 +1345,7 @@ let town = null;
 function cityCard(city) {
   let c = S.cards.find(x => isCity(x) && x.city === city);
   if (!c) {
-    c = { id: newId(), kind: 'city', at: Date.now(), city, place: '', col: -1, tasks: [], dates: [], people: [], files: [], f: {}, note: '' };
+    c = { id: newId(), kind: 'city', at: Date.now(), city, place: '', col: -1, tasks: [], dates: [], shows: [], people: [], files: [], f: {}, note: '' };
     S.cards.push(c);
   }
   return c;
@@ -1472,9 +1565,10 @@ function search() {
   hits = S.cards
     .map(c => {
       const more = [
-          ...c.people.map(p => p.name + ' ' + p.role + ' ' + p.job),
+          ...c.people.map(p => p.name + ' ' + p.org + ' ' + p.role + ' ' + p.job),
           ...c.tasks.map(t => t.text),
           ...c.dates.map(d => d.title),
+          ...c.shows.map(d => 'Vorstellung ' + showDay(d) + ' ' + d.note),
           ...S.fields.filter(f => fmt(f.type, c.f[f.name])).map(f => f.name + ' ' + fmt(f.type, c.f[f.name])),
           c.note,
           ...c.files.map(fileName),
@@ -1586,7 +1680,10 @@ function drawPeople() {
       x =>
         (!pj || js(x).includes(pj)) &&
         w.every(q =>
-          [x.p.anrede, x.p.name, x.p.role, x.p.job, x.p.tel, x.p.tel.replace(/\D/g, ''), x.p.mail, x.c.city, x.c.place].join(' ').toLowerCase().includes(q),
+          [x.p.anrede, x.p.name, x.p.org, x.p.role, x.p.job, x.p.tel, x.p.tel.replace(/\D/g, ''), x.p.mail, x.c.city, x.c.place]
+            .join(' ')
+            .toLowerCase()
+            .includes(q),
         ),
     )
     .sort((a, b) => de(a.c.city, b.c.city) || de(a.c.place, b.c.place) || de(a.p.name, b.p.name));
@@ -1600,11 +1697,11 @@ function drawPeople() {
               .filter(x => x.c.city === t)
               .map(
                 ({ p, c }) =>
-                  `<article class="pc" style="--c:${colOf(c)}"><button class="flat pm" data-card="${c.id}" data-pid="${p.id}"><span class="av" aria-hidden="true">${initials(p.name || p.role)}</span><span><b>${esc([p.anrede, p.name].filter(Boolean).join(' ') || p.role || 'Ohne Namen')}</b><small>${esc(isCity(c) ? 'ganze Stadt' : c.place)}</small></span></button>${
-                    p.job || p.main || p.role
+                  `<article class="pc" style="--c:${colOf(c)}"><button class="flat pm" data-card="${c.id}" data-pid="${p.id}"><span class="av" aria-hidden="true">${initials(p.name || p.org || p.role)}</span><span><b>${esc([p.anrede, p.name].filter(Boolean).join(' ') || p.org || p.role || 'Ohne Namen')}</b><small>${esc(isCity(c) ? 'ganze Stadt' : c.place)}</small></span></button>${
+                    p.job || p.main || p.role || p.org
                       ? `<span class="kc">${p.main ? bdg('Hauptkontakt', 'ok') : ''}${js({ p })
                           .map(x => bdg(esc(x), 'zu'))
-                          .join('')}${p.role && p.name ? bdg(esc(p.role)) : ''}</span>`
+                          .join('')}${p.org && p.name ? bdg(esc(p.org), 'org') : ''}${p.role && (p.name || p.org) ? bdg(esc(p.role)) : ''}</span>`
                       : ''
                   }<div class="chips">${reach(p)}</div></article>`,
               )
@@ -1640,7 +1737,7 @@ $('p-who').oninput = () => {
   $('h-pnew').classList.remove('bad');
   $('h-pnew').innerHTML = $('p-who').value.trim()
     ? 'Erkannt: ' +
-      [[p.anrede, p.name].filter(Boolean).join(' '), p.role, p.job && 'zuständig für ' + p.job, p.tel, p.mail]
+      [[p.anrede, p.name].filter(Boolean).join(' '), p.org, p.role, p.job && 'zuständig für ' + p.job, p.tel, p.mail]
         .filter(Boolean)
         .map(x => `<b>${esc(x)}</b>`)
         .join(' · ')
@@ -1665,7 +1762,7 @@ $('f-pnew').onsubmit = e => {
   if (!v) return (bad('Wer soll angelegt werden?'), $('p-who').focus());
   if (!c) return (bad('Bitte einen Platz aus der Liste wählen.'), $('p-where').focus());
   const q = parsePerson(v),
-    p = P(q.anrede, q.name, q.role, q.tel, q.mail, q.job);
+    p = P(q.anrede, q.name, q.role, q.tel, q.mail, q.job, q.org);
   c.people.push(p);
   touch(c);
   $('p-who').value = $('p-where').value = '';
@@ -1677,7 +1774,7 @@ $('f-pnew').onsubmit = e => {
   el?.scrollIntoView({ block: 'nearest' });
   flash(el);
   $('p-who').focus();
-  toast(`${q.name || q.role || 'Kontakt'} bei ${titleOf(c)} angelegt`, () => {
+  toast(`${q.name || q.org || q.role || 'Kontakt'} bei ${titleOf(c)} angelegt`, () => {
     c.people = c.people.filter(x => x !== p);
     draw();
   });
@@ -1722,6 +1819,7 @@ function renameTerm(t, neu) {
             x.tags.map(y => (y === alt ? neu : y)),
           );
       });
+    if (has('orgs')) eq(c.people, 'org');
     if (has('jobs'))
       c.people.forEach(p => {
         const l = list(p.job);
@@ -2105,6 +2203,17 @@ $('c-stat').addEventListener('change', e => {
   draw();
 });
 $('card').addEventListener('click', e => {
+  const src = e.target.closest('[data-src]');
+  if (src) {
+    editField(src.dataset.src);
+    $('fe')?.closest('li').scrollIntoView({ block: 'center' });
+    return;
+  }
+  if (e.target.closest('[data-past]')) {
+    allPast = true;
+    drawCard();
+    return;
+  }
   const r = e.target.closest('.row');
   if (e.target.id === 'c-loc') {
     $('l-city').value = card().city;
@@ -2219,6 +2328,7 @@ document.addEventListener('keydown', e => {
   }
   const main = el.closest?.('.row') && el.classList.contains('main') ? el : null;
   if (main) {
+    if (main.dataset.src && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return; // steht im Kostenfeld, wird dort geaendert
     const r = main.closest('.row'),
       all = [...$('card').querySelectorAll('.main,.add input,.add textarea')],
       i = all.indexOf(main);

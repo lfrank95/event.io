@@ -285,7 +285,8 @@ function mail_invitation(PDO $pdo, int $id): string
     $plan = json_decode((string)$p['plan_json'], true) ?: [];
     foreach ($plan['events'] ?? [] as $e) if (($e['kind'] ?? '') === 'show') $out[] = $base + ['uid' => "show-$id-{$e['date']}@eventorg", 'date' => $e['date']];
     foreach ($plan['spans'] ?? [] as $e) if (($e['kind'] ?? '') === 'show') $out[] = $base + ['uid' => "show-$id-{$e['from']}@eventorg", 'date' => $e['from'], 'end_date' => $e['to']];
-    $st = $pdo->prepare('SELECT id, title, date, end_date, time_from, time_to FROM events WHERE place_id = ? AND deleted_at IS NULL ORDER BY date'); $st->execute([$id]);
-    foreach ($st->fetchAll() as $e) if (preg_match('/show|vorstellung/i', $e['title'])) $out[] = $base + dav_when($e['date'], (string)$e['end_date'], $e['time_from'], $e['time_to']) + ['uid' => "show-$id-t{$e['id']}@eventorg"];
+    $st = $pdo->prepare('SELECT * FROM shows WHERE place_id = ? AND deleted_at IS NULL ORDER BY date, time_from'); $st->execute([$id]);
+    foreach ($st->fetchAll() as $e) $out[] = $base + dav_when($e['date'], (string)$e['end_date'], $e['time_from'], $e['time_to']) + ['uid' => "show-$id-t{$e['id']}@eventorg", 'last' => $e['end_date'] ?: $e['date']];
+    $out = array_values(array_filter($out, fn($e) => ($e['last'] ?? $e['end_date'] ?? $e['date']) >= date('Y-m-d')));   // frueher Gespieltes gehoert nicht in die Einladung
     return $out ? build_calendar($out) : '';
 }
