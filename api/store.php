@@ -14,18 +14,21 @@ declare(strict_types=1);
 // Browser eindeutig (rev) und macht Verklemmungen unmoeglich; bei der Groesse dieser App kostet es nichts.
 // ============================================================================
 
-// Oeffentlicher Name => [Spalte, Art]. Arten: s<n> Text, b Ja/Nein, d Datum, i Zahl, r Verweis, j Liste/Objekt.
+// Oeffentlicher Name => [Spalte, Art]. Arten: s<n> Text, b Ja/Nein, d Datum, i Zahl, r Verweis, k Kategorie (leer = von selbst erkennen, 0 = keine), j Liste/Objekt.
 // '!' = der letzte gewinnt (keine Konfliktpruefung), '+' = nur beim Anlegen
 const ITEMS = [
     'col' => ['columns_tbl', ['title' => ['title', 's100'], 'color' => ['color', 's20'], 'cal' => ['in_calendar', 'b'], 'con' => ['in_contacts', 'b'], 'pos' => ['position', 'i', '!']]],
     'field' => ['fields_tbl', ['name' => ['name', 's150'], 'type' => ['type', 's10'], 'always' => ['always_show', 'b'], 'board' => ['on_board', 'b'], 'head' => ['in_head', 'b'], 'sum' => ['in_sum', 'b'], 'kind' => ['kind', 's10'], 'k' => ['aliases', 's500'], 'pos' => ['position', 'i', '!']]],
     'term' => ['terms', ['t' => ['term', 's200'], 'k' => ['aliases', 's500'], 'in' => ['places', 'j'], 'o' => ['origin', 's100'], 'c' => ['color', 's10']]],
+    'cat' => ['cats', ['n' => ['name', 's60'], 'c' => ['color', 's20'], 'w' => ['words', 's500']]],
     'place' => ['places', ['kind' => ['kind', 's10', '+'], 'col' => ['column_id', 'r'], 'city' => ['city', 's150'], 'place' => ['place', 's150'], 'note' => ['note', 's20000'], 'at' => ['touched', 'i', '!'], 'plan' => ['plan_json', 'j', '!']]],
-    'task' => ['tasks', ['p' => ['place_id', 'r'], 'text' => ['text', 's500'], 'done' => ['done', 'b'], 'date' => ['due', 'd'], 'from' => ['time_from', 's5'], 'to' => ['time_to', 's5'], 'bis' => ['due_by', 'b']]],
-    'event' => ['events', ['p' => ['place_id', 'r'], 'title' => ['title', 's200'], 'date' => ['date', 'd'], 'end' => ['end_date', 'd'], 'from' => ['time_from', 's5'], 'to' => ['time_to', 's5']]],
+    'task' => ['tasks', ['p' => ['place_id', 'r'], 'text' => ['text', 's500'], 'done' => ['done', 'b'], 'date' => ['due', 'd'], 'from' => ['time_from', 's5'], 'to' => ['time_to', 's5'], 'bis' => ['due_by', 'b'], 'cat' => ['cat_id', 'k']]],
+    'event' => ['events', ['p' => ['place_id', 'r'], 'title' => ['title', 's200'], 'date' => ['date', 'd'], 'end' => ['end_date', 'd'], 'from' => ['time_from', 's5'], 'to' => ['time_to', 's5'], 'done' => ['done', 'b'], 'cat' => ['cat_id', 'k']]],
     'show' => ['shows', ['p' => ['place_id', 'r'], 'date' => ['date', 'd'], 'end' => ['end_date', 'd'], 'from' => ['time_from', 's5'], 'to' => ['time_to', 's5'], 'note' => ['note', 's500']]],
     'person' => ['people', ['p' => ['place_id', 'r'], 'anrede' => ['anrede', 's30'], 'name' => ['name', 's200'], 'org' => ['org', 's200'], 'role' => ['role', 's150'], 'job' => ['job', 's300'], 'tel' => ['tel', 's400'], 'mail' => ['mail', 's500'], 'main' => ['main', 'b']]],
-    'file' => ['docs', ['p' => ['place_id', 'r'], 'name' => ['name', 's200'], 'tags' => ['tags', 'j'], 'ext' => ['ext', 's10', '+'], 'size' => ['size', 'i', '+']]],
+    'file' => ['docs', ['p' => ['place_id', 'r'], 'name' => ['name', 's200'], 'tags' => ['tags', 'j'], 'ext' => ['ext', 's10', '+'], 'size' => ['size', 'i', '+'], 'cat' => ['cat_id', 'k']]],
+    // Haken, die nicht an einer Aufgabe haengen: k 'pay' + Feld f = bezahlt (back = Kaution zurueck am), k 'plak:Plakate aufstellen' = erledigt
+    'mark' => ['marks', ['p' => ['place_id', 'r'], 'f' => ['field_id', 'r'], 'k' => ['kind', 's100'], 'date' => ['date', 'd'], 'back' => ['back', 'd']]],
 ];
 const PREFS = ['org' => ['org_name', 's150'], 'words' => ['words', 'j'], 'hide' => ['hidden', 'j'], 'learn' => ['learn', 'b']];
 
@@ -35,7 +38,7 @@ function item_out(string $kind, $v)
     switch ($kind[0]) {
         case 'b': return $v ? 1 : 0;
         case 'i': return (int)$v;
-        case 'r': return $v === null || $v === '' ? null : (int)$v;
+        case 'r': case 'k': return $v === null || $v === '' ? null : (int)$v;
         case 'd': return $v === null ? '' : substr((string)$v, 0, 10);
         case 'j': $x = is_string($v) ? json_decode($v, true) : $v; return is_array($x) ? $x : [];
         default: return str_replace("\r\n", "\n", (string)$v);
@@ -69,11 +72,11 @@ function load_state(PDO $pdo, bool $admin): array
 {
     $pdo->beginTransaction();   // ein in sich stimmiger Schnappschuss, rev gehoert genau dazu
     $out = ['rev' => (int)$pdo->query('SELECT rev FROM meta WHERE id = 1')->fetchColumn()];
-    foreach (['col' => ' ORDER BY x.position, x.id', 'field' => ' ORDER BY x.position, x.id', 'term' => ' ORDER BY x.id', 'place' => ' ORDER BY x.id'] as $t => $order) {
+    foreach (['col' => ' ORDER BY x.position, x.id', 'field' => ' ORDER BY x.position, x.id', 'term' => ' ORDER BY x.id', 'cat' => ' ORDER BY x.id', 'place' => ' ORDER BY x.id'] as $t => $order) {
         $out[$t] = array_map(fn($r) => item_row($t, $r), $pdo->query(item_select($t) . ' WHERE x.deleted_at IS NULL' . $order)->fetchAll());
     }
     $alive = ' JOIN places p ON p.id = x.place_id AND p.deleted_at IS NULL';
-    foreach (['task', 'event', 'show', 'person', 'file'] as $t) {
+    foreach (['task', 'event', 'show', 'person', 'file', 'mark'] as $t) {
         $out[$t] = array_map(fn($r) => item_row($t, $r), $pdo->query(item_select($t, $alive) . ' WHERE x.deleted_at IS NULL ORDER BY x.id')->fetchAll());
     }
     $out['val'] = array_map(fn($r) => ['p' => (int)$r['place_id'], 'f' => (int)$r['field_id'], 'v' => (string)$r['value']],
@@ -145,7 +148,14 @@ class Batch
     {
         if ($v === null) return null;
         $id = $this->id($v);
-        return $this->row($field === 'col' ? 'col' : 'place', $id) ? $id : 0;
+        return $this->row(['col' => 'col', 'f' => 'field'][$field] ?? 'place', $id) ? $id : 0;
+    }
+    // Gibt es die gewaehlte Kategorie nicht mehr, wird wieder von selbst erkannt
+    private function cat($v): ?int
+    {
+        if ($v === null || (int)$v === 0) return $v === null ? null : 0;
+        $id = $this->id($v);
+        return $this->row('cat', $id) ? $id : null;
     }
 
     private function add(string $t, int $tmp, array $d): array
@@ -156,6 +166,7 @@ class Batch
             if ($f === 'at') $v = $this->now($t, 0);
             elseif (!isset($d[$f]) && $x[1] !== 'j') continue;   // Vorgabe der Datenbank
             elseif ($x[1] === 'r') { $v = $this->ref($f, $d[$f] ?? null); if ($v === 0) return ['gone' => 1]; }
+            elseif ($x[1] === 'k') $v = $this->cat($d[$f] ?? null);
             else $v = item_db($x[1], $d[$f] ?? null);
             $cols[] = "`{$x[0]}`"; $vals[] = $v;
         }
@@ -165,7 +176,7 @@ class Batch
         $this->map[(string)$tmp] = $id;
         $row = $this->row($t, $id);
         $this->events[] = ['o' => 'add', 't' => $t, 'row' => $row];
-        $this->say($t, $row, $this->what($t, $row) . ' angelegt');
+        $this->say($t, $row, $this->what($t, $row) . ($t === 'mark' ? '' : ' angelegt'));
         return ['ok' => 1, 'row' => $row];
     }
 
@@ -178,6 +189,7 @@ class Batch
             $x = ITEMS[$t][1][$f] ?? null;
             if (!$x || ($x[2] ?? '') === '+' || !is_array($pair)) throw new BadValue('Dieses Feld gibt es nicht.');
             if ($x[1] === 'r') { $new = $this->ref($f, $pair[1]); if ($new === 0) return ['gone' => 1]; $old = $pair[0] === null ? null : $this->id($pair[0]); }
+            elseif ($x[1] === 'k') { $new = $this->cat($pair[1]); $old = $pair[0] === null ? null : $this->id($pair[0]); }
             else { $db = item_db($x[1], $pair[1]); $new = item_out($x[1], $db); $old = item_out($x[1], $pair[0]); }
             if ($f === 'at') $new = $new > $row['at'] ? $this->now($t, $row['at']) : $new;   // Uhr des Servers, damit die Sortierung bei allen gleich ist; aelter = Rueckgaengig
             if (in_array($t, ['event', 'show'], true) && $f === 'date' && $new === '') throw new BadValue('Der Termin braucht ein Datum.');
@@ -202,7 +214,7 @@ class Batch
         if ($t === 'col' && $this->q("SELECT 1 FROM places WHERE column_id = ? AND kind = 'place' AND deleted_at IS NULL LIMIT 1", [$id])->fetchColumn()) throw new BadValue('In der Spalte liegen noch Plätze.');
         $this->q('UPDATE `' . ITEMS[$t][0] . '` SET deleted_at = NOW() WHERE id = ?', [$id]);
         $this->events[] = ['o' => 'del', 't' => $t, 'id' => $id];
-        $this->say($t, $row, $this->what($t, $row) . ' gelöscht');
+        $this->say($t, $row, $t === 'mark' ? ($row['k'] === 'pay' ? $this->fieldName($row['f']) . ' wieder offen' : $this->quote(substr($row['k'], 5)) . ' wieder geöffnet') : $this->what($t, $row) . ' gelöscht');
         return ['ok' => 1];
     }
 
@@ -216,7 +228,7 @@ class Batch
         $row = $this->row($t, $id);
         // ein Platz oder Feld bringt vieles mit zurueck - die anderen Browser laden dann einmal neu
         $this->events[] = in_array($t, ['place', 'field'], true) ? ['o' => 'reload'] : ['o' => 'add', 't' => $t, 'row' => $row];
-        $this->say($t, $row, $this->what($t, $row) . ' wiederhergestellt');
+        $this->say($t, $row, $this->what($t, $row) . ($t === 'mark' ? '' : ' wiederhergestellt'));
         return ['ok' => 1, 'row' => $row];
     }
 
@@ -254,27 +266,31 @@ class Batch
     // ---------- Verlauf ----------
     private function quote(string $s): string { return '„' . (mb_strlen($s) > 200 ? mb_substr($s, 0, 200) . '…' : $s) . '“'; }
     private function date(string $s): string { return preg_match('/^(\d{4})-(\d\d)-(\d\d)$/', $s, $m) ? "$m[3].$m[2].$m[1]" : $s; }
+    private function fieldName(?int $id): string { return (string)$this->q('SELECT name FROM fields_tbl WHERE id = ?', [$id])->fetchColumn(); }
     private function placeName(array $p): string { return $p['kind'] === 'city' ? $p['city'] . ' (ganze Stadt)' : $p['city'] . ' – ' . $p['place']; }
     private function what(string $t, array $r): string
     {
-        $n = ['col' => 'title', 'field' => 'name', 'term' => 't', 'task' => 'text', 'event' => 'title', 'file' => 'name'][$t] ?? '';
+        $n = ['col' => 'title', 'field' => 'name', 'term' => 't', 'cat' => 'n', 'task' => 'text', 'event' => 'title', 'file' => 'name'][$t] ?? '';
         if ($t === 'place') return $r['kind'] === 'city' ? 'Stadt-Karte' : 'Platz';
         if ($t === 'person') return 'Kontakt ' . $this->quote($r['name'] ?: ($r['org'] ?: ($r['role'] ?: 'ohne Namen')));
+        if ($t === 'mark') return $r['k'] === 'pay' ? $this->fieldName($r['f']) . ' bezahlt' . ($r['back'] !== '' ? ', Kaution zurück' : '') : $this->quote(substr($r['k'], 5)) . ' erledigt';
         if ($t === 'show') return 'Vorstellung am ' . $this->date($r['date']) . ($r['end'] !== '' ? ' bis ' . $this->date($r['end']) : '') . ($r['from'] !== '' ? ', ' . $r['from'] . ' Uhr' : '');
-        return ['col' => 'Spalte', 'field' => 'Feld', 'term' => 'Vorschlag', 'task' => 'Aufgabe', 'event' => 'Termin', 'file' => 'Datei'][$t] . ' ' . $this->quote((string)$r[$n]) . ($t === 'event' ? ' am ' . $this->date($r['date']) : '');
+        return ['col' => 'Spalte', 'field' => 'Feld', 'term' => 'Vorschlag', 'cat' => 'Kategorie', 'task' => 'Aufgabe', 'event' => 'Termin', 'file' => 'Datei'][$t] . ' ' . $this->quote((string)$r[$n]) . ($t === 'event' ? ' am ' . $this->date($r['date']) : '');
     }
     private function changes(string $t, array $r, array $c): string
     {
         unset($c['at'], $c['plan'], $c['pos']);
         if (!$c) return '';
-        if ($t === 'task' && isset($c['done'])) { $s = $this->what($t, $r) . ($c['done'][1] ? ' erledigt' : ' wieder geöffnet'); unset($c['done']); if (!$c) return $s; }
+        if ($t === 'mark') return isset($c['back']) ? $this->fieldName($r['f']) . ($c['back'][1] !== '' ? ': Kaution zurück' : ': Kaution steht noch aus') : '';
+        if (isset($c['done'])) { $s = $this->what($t, $r) . ($c['done'][1] ? ' erledigt' : ' wieder geöffnet'); unset($c['done']); if (!$c) return $s; }
         $label = ['title' => 'Titel', 'text' => 'Text', 'name' => 'Name', 'date' => $t === 'task' ? 'Frist' : 'Datum', 'end' => 'Ende', 'from' => 'Uhrzeit', 'to' => 'Uhrzeit bis', 'bis' => 'Frist', 'anrede' => 'Anrede', 'org' => 'Firma / Behörde', 'role' => 'Position', 'job' => 'Zuständig für', 'tel' => 'Telefon', 'mail' => 'E-Mail', 'main' => 'Hauptkontakt',
-            'tags' => 'Stand', 'city' => 'Stadt', 'place' => 'Platz', 'note' => 'Notiz', 'color' => 'Farbe', 'cal' => 'Im Kalender', 'con' => 'Kontakte aufs Handy', 'type' => 'Art', 'k' => 'Kürzel', 't' => 'Begriff', 'in' => 'Taucht auf bei', 'c' => 'Farbe', 'always' => 'Immer', 'board' => 'Board', 'head' => 'Kopfzeile', 'sum' => 'Summe', 'kind' => 'Bedeutung', 'o' => 'Herkunft'];
+            'tags' => 'Stand', 'city' => 'Stadt', 'place' => 'Platz', 'note' => 'Notiz', 'color' => 'Farbe', 'cal' => 'Im Kalender', 'con' => 'Kontakte aufs Handy', 'type' => 'Art', 'k' => 'Kürzel', 't' => 'Begriff', 'in' => 'Taucht auf bei', 'c' => 'Farbe', 'always' => 'Immer', 'board' => 'Board', 'head' => 'Kopfzeile', 'sum' => 'Summe', 'kind' => 'Bedeutung', 'o' => 'Herkunft', 'n' => 'Name', 'w' => 'Erkannt an', 'cat' => 'Kategorie'];
+        $cat = fn($v) => $v === null ? 'automatisch' : ($v ? (string)$this->q('SELECT name FROM cats WHERE id = ?', [$v])->fetchColumn() : 'keine');
         $out = [];
         foreach ($c as $f => [$a, $b]) {
             if ($f === 'note' && $t === 'place') { $out[] = 'Notiz geändert'; continue; }
             if ($f === 'col') { $n = fn($i) => $i ? (string)$this->q('SELECT title FROM columns_tbl WHERE id = ?', [$i])->fetchColumn() : '–'; $out[] = 'von ' . $this->quote($n($a)) . ' nach ' . $this->quote($n($b)) . ' verschoben'; continue; }
-            $s = fn($v) => is_array($v) ? (implode(', ', array_filter($v, 'is_string')) ?: '–') : (ITEMS[$t][1][$f][1] === 'b' ? ($v ? 'Ja' : 'Nein') : ($v === '' || $v === null ? '–' : $this->date((string)$v)));
+            $s = fn($v) => $f === 'cat' ? $cat($v) : (is_array($v) ? (implode(', ', array_filter($v, 'is_string')) ?: '–') : (ITEMS[$t][1][$f][1] === 'b' ? ($v ? 'Ja' : 'Nein') : ($v === '' || $v === null ? '–' : $this->date((string)$v))));
             $out[] = ($label[$f] ?? $f) . ': ' . $s($a) . ' → ' . $s($b);
         }
         return ($t === 'place' ? '' : $this->what($t, $r) . ': ') . implode(', ', $out);
@@ -357,7 +373,7 @@ function purge_deleted(PDO $pdo, int $days = 30): int
 {
     $old = "deleted_at < NOW() - INTERVAL $days DAY"; $n = 0;
     $files = $pdo->query("SELECT d.stored_filename FROM docs d JOIN places p ON p.id = d.place_id WHERE d.$old OR p.$old")->fetchAll(PDO::FETCH_COLUMN);
-    foreach (['tasks', 'events', 'shows', 'people', 'docs', 'places', 'terms', 'fields_tbl', 'columns_tbl'] as $t) {
+    foreach (['tasks', 'events', 'shows', 'people', 'docs', 'marks', 'places', 'terms', 'cats', 'fields_tbl', 'columns_tbl'] as $t) {
         try { $n += (int)$pdo->exec("DELETE FROM `$t` WHERE $old"); } catch (PDOException $e) { error_log("Aufraeumen $t: " . $e->getMessage()); }
     }
     foreach ($files as $f) if ($p = stored_path((string)$f)) @unlink($p);

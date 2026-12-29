@@ -18,7 +18,8 @@ class Page:
             p.wait_for_function('ready&&ws'); p.wait_for_selector('#board .col'); p.wait_for_timeout(300)
     def ev(self, js, a=None): return self.p.evaluate(js, a)
     def t(self, sel): return self.p.inner_text(sel).replace('\n', ' ')
-    def open(self, id): self.p.locator(f'#board [data-card="{id}"]').click(); self.p.wait_for_selector('#card[open]')
+    def open(self, id, form=True): self.p.locator(f'#board [data-card="{id}"]').click(); self.p.wait_for_selector('#card[open]'); form and self.form()
+    def form(self): self.p.click('#mode [data-m="0"]'); self.p.wait_for_function('!look&&!$("card").getAnimations({subtree:true}).length')
     def close(self): self.k.press('Escape'); self.p.wait_for_function("!document.getElementById('card').open")
     def add(self, kind, text): self.p.fill('#a-' + kind, text); self.p.press('#a-' + kind, 'Enter')
     def field(self, name, text): self.p.locator(f'.row[data-id="{name}"] .main').click(); self.p.fill('#fe', text); self.p.press('#fe', 'Enter')
@@ -49,7 +50,7 @@ def anlegen():
         p = rows('person', c['id']); check('Ansprechpartner aus einer Zeile', len(p) == 1 and p[0]['anrede'] == 'Frau' and p[0]['name'] == 'Eva Test' and p[0]['org'] == '' and p[0]['mail'] == 'eva@hanau.de', p); check('Zwei Nummern', '06181 555 01' in p[0]['tel'] and '0171 555 02' in p[0]['tel'], p)
         a.open(c['id'])
         for s in ['vertrag prüfen', 'max bauer anrufen bis 12.01.', 'plakate aufhängen']: a.add('tasks', s)
-        a.add('dates', '5.1.2027 14-16 uhr begehung'); a.add('dates', '3.2.2027 bis 5.2.2027 vorstellung'); a.add('people', 'Herr Weber, Bauhof, Wasser, 06181 555 03')
+        a.add('tasks', '5.1.2027 14-16 uhr begehung'); a.add('tasks', '3.2.2027 bis 5.2.2027 vorstellung'); a.add('people', 'Herr Weber, Bauhof, Wasser, 06181 555 03')
         a.add('fields', 'Kaution 1500 brutto + Miete 300 pro tag netto 10.01.2027 + 17.01.2027'); a.p.fill('#note', 'schlüssel beim pförtner'); a.p.press('#note', 'Tab')
         check('Alles gespeichert', a.saved()); t = rows('task', c['id']); check('Aufgaben in Reihenfolge', [x['text'] for x in t] == ['Vertrag prüfen', 'Max Bauer anrufen', 'Plakate aufhängen'], t); check('Frist erkannt', t[1]['date'] == '2027-01-12' and t[1]['bis'], t[1])
         e = sorted(rows('event', c['id']), key=lambda x: x['date']); check('Termin mit Uhrzeit', e[0]['date'] == '2027-01-05' and e[0]['from'] == '14:00' and e[0]['to'] == '16:00' and e[0]['title'] == 'Begehung', e); w = rows('show', c['id']); check('Vorstellung im Terminfeld landet bei den Vorstellungen', len(e) == 1 and len(w) == 1 and w[0]['date'] == '2027-02-03' and w[0]['end'] == '2027-02-05', w)
@@ -79,7 +80,7 @@ def verschieben():
         a.p.locator('.city', has_text='Gießen').click(); a.p.fill('#w-name', 'Gießen an der Lahn'); a.p.press('#w-name', 'Enter'); check('Stadt umbenannt', until(lambda: one('place', d)['city'] == 'Gießen an der Lahn'))
         if a.ev("$('town').open"): a.k.press('Escape')
         a.p.locator('.city', has_text='Gießen').click(); a.p.click('#w-city'); a.add('people', 'Frau Amt, Ordnungsamt, 0641 1'); check('Kontakt für die ganze Stadt', until(lambda: any(c['kind'] == 'city' and c['city'].startswith('Gießen') and rows('person', c['id']) for c in api_.state()['place'])))
-        a.close(); a.p.locator('.city', has_text='Gießen').click(); a.p.click('#w-city'); check('Gleiche Stadtkarte wieder', a.sees('#l-people', 'Amt')); a.close(); check('Stadtkarte nicht auf dem Board', 'ganze Stadt' not in a.t('#board')); a.k.press('a'); check('Aber bei den Kontakten', a.sees('#pl', 'ganze Stadt'), a.t('#pl')[:200])
+        a.close(); a.p.locator('.city', has_text='Gießen').click(); a.p.click('#w-city'); a.form(); check('Gleiche Stadtkarte wieder', a.sees('#l-people', 'Amt')); a.close(); check('Stadtkarte nicht auf dem Board', 'ganze Stadt' not in a.t('#board')); a.k.press('a'); check('Aber bei den Kontakten', a.sees('#pl', 'ganze Stadt'), a.t('#pl')[:200])
 
 def zu_zweit():
     "Anna und Ben arbeiten gleichzeitig"
@@ -186,6 +187,37 @@ def vorstellungen():
         a.p.locator('.row[data-k=people] .main').first.click(); a.p.fill('#e-org', 'müller gmbh'); a.k.press('Control+Enter'); check('Firma änderbar', until(lambda: rows('person', d)[0]['org'] == 'Müller GmbH'), rows('person', d))
         a.close(); a.k.press('a'); a.p.fill('#pq', 'müller'); check('In den Kontakten zu finden', a.sees('#pl', 'Müller GmbH'), a.t('#pl')); check('Alles abgeglichen', a.saved())
 
+def ueberblick():
+    "Überblick: abhaken, bezahlt, Kaution, Schildchen, Kategorien, Schnellzeile"
+    import datetime; tag = lambda n: (datetime.date.today() + datetime.timedelta(n)).isoformat()
+    d = api_.place('Blickplatz', 'Speyer'); f = api_.field; t = api_.add('task', p=d, text='Strom klären', date=tag(3), bis=1); e = api_.add('event', p=d, title='Begehung', date=tag(1), **{'from': '15:00'}); api_.add('task', p=d, text='Bauzaun anfragen')
+    api_.val(d, f('Platzmiete'), '', '300 € netto, Vorstellung am 07.03.2027'); api_.val(d, f('Strom'), '', '63 A, 180 € Pauschale'); api_.val(d, f('Kaution'), '', '500 €'); api_.add('person', p=d, name='Weber', job='Strom', tel='0611 5')
+    marks = lambda: [(m['k'], m['date'] != '', m['back'] != '') for m in rows('mark', d)]; m = lambda n: a.p.locator(f'#ov [data-pay="{n}"]')
+    with page() as a, page('ben') as b:
+        a.open(d, form=False); b.open(d, form=False); check('Öffnet mit dem Überblick', a.ev('look') and not a.p.is_visible('#l-tasks') and a.sees('#ov', 'Was ansteht'), a.t('#ov')); check('Nächste Vorstellung, zu tun, Kosten', 'Nächste Vorstellung' in a.t('.trio') and '2 offen' not in a.t('.trio') and 'Noch zu zahlen' in a.t('.trio'), a.t('.trio'))
+        a.p.click(f'#ov [data-tick="tasks:{t}"]'); check('Aufgabe abgehakt', until(lambda: one('task', t)['done'])); check('Ben sieht es', until(lambda: b.p.locator(f'#ov [data-tick="tasks:{t}"]').count() == 0)); a.p.click('#toast-u'); check('Rückgängig', until(lambda: not one('task', t)['done']))
+        a.p.click(f'#ov [data-tick="dates:{e}"]'); check('Termin abgehakt', until(lambda: one('event', e)['done'] == 1)); check('Auf dem Board nicht mehr der nächste Termin', a.ev(f"!$('board').querySelector('[data-card=\"{d}\"]').innerText.includes('15:00')")); a.p.click('#ov [data-dn]'); check('Erledigtes aufklappbar', a.sees('#ov .don', 'Begehung')); a.p.click(f'#ov .don [data-tick="dates:{e}"]'); check('Wieder offen', until(lambda: one('event', e)['done'] == 0))
+        m('Strom').click(); check('Bezahlt', until(lambda: marks() == [('pay', True, False)]), marks()); check('Ben sieht bezahlt', b.sees('#ov .kv .pd', 'bezahlt')); m('Kaution').click(); a.p.wait_for_timeout(300); a.saved(); a.p.click('#ov [data-back="Kaution"]'); check('Kaution zurück', until(lambda: ('pay', True, True) in marks()), marks()); check('Tastatur bleibt auf dem Knopf', a.ev("document.activeElement.dataset.back==='Kaution'")); b.p.click('#ov [data-pay="Strom"]'); check('Ben nimmt den Haken zurück', until(lambda: len(marks()) == 1) and until(lambda: m('Strom').get_attribute('aria-pressed') == 'false'), marks())
+        j = sql(f"select group_concat(text separator '|') from journal where place_id={d}"); check('Verlauf in Worten', all(x in j for x in ['Strom bezahlt', 'Strom wieder offen', 'Kaution: Kaution zurück', '„Begehung“ am', 'erledigt']), j)
+        # Schildchen an Dateien
+        a.p.set_input_files('#file', [{'name': 'plakatiergenehmigung unterzeichnet.pdf', 'mimeType': 'application/pdf', 'buffer': b'%PDF-1.4 x'}, {'name': 'lageplan.pdf', 'mimeType': 'application/pdf', 'buffer': b'%PDF-1.4 y'}]); a.p.wait_for_selector('#f-edit'); a.k.press('Control+Enter'); a.p.wait_for_timeout(400); a.k.press('Control+Enter'); check('Nach dem Benennen zurück im Überblick', until(lambda: a.ev('look&&!edit'))); check('Hochgeladen', until(lambda: len(rows('file', d)) == 2), rows('file', d))
+        check('Stand und Kategorie von selbst', a.sees('.fl2', 'Plakatierung') and 'unterzeichnet' in a.t('.fl2') and 'Platz' in a.t('.fl2'), a.t('.fl2')); x = a.ev("['.fb','.cc2'].map(s=>[...new Set([...document.querySelectorAll('.fl2 li '+s)].map(e=>Math.round(e.getBoundingClientRect().left)))])"); check('Stand und Kategorie sitzen je in einer Spalte', len(x[0]) == 1 and len(x[1]) == 1 and x[0] < x[1], x)
+        l = next(r for r in rows('file', d) if r['name'] == 'Lageplan')['id']; a.p.click(f'[data-ftag="{l}"]'); a.p.click('#cpop [data-t="ausgefüllt"]'); check('Stand gewählt', until(lambda: one('file', l)['tags'] == ['ausgefüllt']), one('file', l)); a.k.press('Escape'); check('Escape schließt nur die Auswahl', a.ev("$('cpop').hidden&&$('card').open"))
+        w = {c['n']: c['id'] for c in api_.state()['cat']}; a.p.click(f'[data-cat="files:{l}"]'); a.p.click(f'#cpop [data-c="{w["Wasser"]}"]'); check('Kategorie von Hand', until(lambda: one('file', l)['cat'] == w['Wasser']), one('file', l)); check('Ben sieht sie', b.sees(f'[data-cat="files:{l}"]', 'Wasser')); a.p.click(f'[data-cat="files:{l}"]'); a.p.click('#cpop [data-c="0"]'); check('Ausdrücklich keine', until(lambda: one('file', l)['cat'] == 0)); a.p.click(f'[data-cat="files:{l}"]'); a.p.click(f'#cpop [data-c="{w["Platz"]}"]'); check('Wieder die erkannte', until(lambda: one('file', l)['cat'] is None))
+        a.p.click(f'[data-flt="{w["Strom"]}"]'); check('Filter Strom', 'Strom klären' in a.t('#ov') and 'Bauzaun' not in a.t('#ov') and 'Lageplan' not in a.t('#ov') and 'Weber' in a.t('#ov'), a.t('#ov')); a.p.click('[data-flt="0"]')
+        # Zeile antippen: nur dieser Teil, danach zurueck
+        a.p.locator('#ov .kv li', has_text='Strom').locator('.k').click(); check('Öffnet nur das Feld', a.ev("solo==='fields'&&fe==='Strom'") and not a.p.is_visible('#s-people')); a.p.fill('#fe', '63 A, 200 € Pauschale'); a.k.press('Enter'); check('Danach wieder Überblick', until(lambda: a.ev('look')) and a.sees('#ov .kv', '200'), a.t('#ov .kv')); a.p.wait_for_timeout(350)
+        a.p.locator('#ov .pp1 .nm').click(); a.k.press('Escape'); check('Escape führt zurück, nicht aus der Karte', until(lambda: a.ev("look&&$('card').open"))); a.p.wait_for_timeout(350)
+        # Schnellzeile
+        def q(s): a.p.fill('#q-in', s); h = a.t('#q-h'); a.p.press('#q-in', 'Enter'); return h
+        a.p.focus('#card'); a.k.type('Rück'); check('Lostippen landet in der Schnellzeile', a.p.input_value('#q-in') == 'Rück'); h = q('rückruf bis 12.1.2027'); check('Aufgabe', h.startswith('Aufgabe') and until(lambda: any(r['date'] == '2027-01-12' for r in rows('task', d))), h); q('13.1.2027 15 uhr abnahme'); check('Termin', until(lambda: any(r['title'] == 'Abnahme' and r['from'] == '15:00' for r in rows('event', d))), rows('event', d))
+        q('Vorstellung 21.3.2027 15 uhr'); check('Vorstellung', until(lambda: any(r['date'] == '2027-03-21' for r in rows('show', d)))); q('Herr Klein, Bauhof, Wasser, 0611 77'); check('Kontakt', until(lambda: len(rows('person', d)) == 2)); q('strom bezahlt'); check('Bezahlt per Zeile', until(lambda: len(marks()) == 2), marks()); q('notiz Schlüssel beim Pförtner'); check('Notiz', until(lambda: 'Pförtner' in one('place', d)['note'])); check('Bleibt im Überblick und in der Zeile', a.ev("look&&document.activeElement.id==='q-in'"))
+        a.form(); check('Umschalten', a.p.is_visible('#l-tasks') and a.p.is_visible('#l-dates') and not a.p.is_visible('#ov')); a.p.locator('.row[data-k=dates] .chk').first.click(); check('Termin im Formular abhaken', until(lambda: any(r['done'] for r in rows('event', d)))); a.p.locator('.row[data-id=Strom] .main').focus(); a.k.press('Delete'); check('Feld geleert: nichts mehr bezahlt', until(lambda: len(marks()) == 1), marks()); a.p.click('#toast-u'); check('Rückgängig bringt beides zurück', until(lambda: len(marks()) == 2), marks()); a.close()
+        # Kategorien in den Einstellungen
+        a.k.press('e'); a.p.locator('#sn button', has_text='Kategorien').click(); a.p.click('[data-ka]'); a.k.type('Werbung'); a.k.press('Tab'); check('Neue Kategorie', until(lambda: any(c['n'] == 'Werbung' for c in api_.state()['cat'])), api_.state()['cat']); r = a.p.locator('[data-kid]').last; r.locator('[data-kw]').fill('bauzaun, banner'); a.k.press('Tab'); r.locator('[data-kp]').nth(6).click(); k = lambda: next(c for c in api_.state()['cat'] if c['n'] == 'Werbung'); check('Wörter und Farbe', until(lambda: k()['w'] == 'bauzaun, banner' and k()['c'] == '#b23a50'), k()); check('Gleich bei Ben an der Aufgabe', b.sees('#ov', 'Werbung'))
+        a.p.locator('[data-kid]').last.locator('[data-kd]').click(); check('Gelöscht', until(lambda: not any(c['n'] == 'Werbung' for c in api_.state()['cat']))); a.p.click('#toast-u'); check('Zurück', until(lambda: any(c['n'] == 'Werbung' for c in api_.state()['cat'])))
+        a.p.fill('#tg-new', 'eingereicht'); a.p.press('#tg-new', 'Enter'); a.p.locator('[data-ktc]', has_text='eingereicht').click(); check('Eigener Stand mit Farbe', until(lambda: any(x['t'] == 'eingereicht' and x['c'] == 'no2' for x in api_.state()['term'])), [x for x in api_.state()['term'] if x['t'] == 'eingereicht']); check('Alles abgeglichen', a.saved() and b.saved())
+
 def serienmail():
     "Serienmail"
     d = api_.place('Mailplatz', 'Dillenburg'); api_.add('person', p=d, anrede='Frau', name='Dr. Eva von der Heide', mail='eva@example.org'); e = api_.place('Ohne Mail', 'Dillenburg'); api_.val(d, api_.field('Platzmiete'), '', '300 € netto, Vorstellung am 10.01.2027 und 17.01.2027')
@@ -198,14 +230,14 @@ def serienmail():
 
 def handy():
     "Handy: nichts ragt über den Rand"
-    d = api_.place('Ein ziemlich langer Platzname am Industriegebiet Nord', 'Villingen-Schwenningen'); api_.add('person', p=d, name='Lang', mail='eine.sehr.lange.adresse@stadtverwaltung-villingen.de', tel='07721 1, 0171 2')
+    d = api_.place('Ein ziemlich langer Platzname am Industriegebiet Nord', 'Villingen-Schwenningen'); api_.add('person', p=d, name='Lang', mail='eine.sehr.lange.adresse@stadtverwaltung-villingen.de', tel='07721 1, 0171 2', job='Strom, Wasser'); api_.add('task', p=d, text='Genehmigung für die Plakatierung beim Ordnungsamt einreichen', date='2027-01-05', bis=1); api_.val(d, api_.field('Strom'), '', '63 A am Verteiler neben der Feuerwehrzufahrt, 180 € Pauschale, 200 € Kaution')
     with page(w=360, h=740, is_mobile=True, has_touch=True) as a:
         wide = lambda: a.ev("[document.documentElement,...document.querySelectorAll('dialog[open]')].map(d=>d.scrollWidth-d.clientWidth)")
         for v in ['cal', 'people', 'settings', 'board']: a.p.tap(f'[data-v={v}]'); a.p.wait_for_timeout(150); check(f'Ansicht {v}', max(wide()) <= 1, wide())
         for s in a.p.locator('#sn button').all(): pass
         a.p.tap('[data-v=settings]')
         for i in range(a.p.locator('#sn button').count()): a.p.locator('#sn button').nth(i).tap(); a.p.wait_for_timeout(200); w = wide(); check('Einstellung ' + a.ev('sec'), max(w) <= 1, w)
-        a.p.tap('[data-v=board]'); a.ev(f'openCard({d})'); a.p.wait_for_timeout(300); check('Karte', max(wide()) <= 1, wide()); a.p.screenshot(path=f'{DIR}/handy.png')
+        a.p.tap('[data-v=board]'); a.ev(f'openCard({d})'); a.p.wait_for_timeout(300); check('Karte', max(wide()) <= 1, wide()); a.p.tap('#mode [data-m="1"]'); a.p.wait_for_timeout(400); check('Überblick', max(wide()) <= 1, wide()); a.p.screenshot(path=f'{DIR}/handy.png')
 
 def erster_start():
     "Allererster Start ohne Benutzer (läuft zuletzt)"
@@ -218,4 +250,4 @@ def skriptfehler():
     check('Keine Fehler', not errors, errors[:5]); php = [l for l in (open(f'{DIR}/php-error.log').read().splitlines() if os.path.exists(f'{DIR}/php-error.log') else [])]; check('Keine PHP-Fehler', not php, php[:5])
 
 worker_start()
-run([anmelden, anlegen, bearbeiten, verschieben, zu_zweit, funkloch, dateien, einstellungen, benutzer, vorstellungen, serienmail, handy, erster_start, skriptfehler])
+run([anmelden, anlegen, bearbeiten, verschieben, zu_zweit, funkloch, dateien, einstellungen, benutzer, vorstellungen, ueberblick, serienmail, handy, erster_start, skriptfehler])

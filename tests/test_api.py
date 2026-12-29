@@ -66,4 +66,12 @@ def anmeldung():
     sql("update users set role='user' where username='temp'"); check('Rolle entzogen gilt sofort', x.get('users_list')[0] == 403)
     sql("delete from users where username='temp'"); check('geloeschter Benutzer ist sofort draussen', x.get('state')[0] == 401); check('ohne CSRF-Token kein Speichern', c.s.post(BASE + 'api.php?action=ops', json={'bid': 'x', 'ops': []}).status_code == 403)
 
-run([werte, paket, loeschen, dateien, verlauf, einstellungen, anmeldung])
+def kategorien():
+    "Kategorien und Haken"
+    p = c.place('K'); s = c.state(); check('Vorgaben', [x['n'] for x in s['cat']] == ['Platz', 'Strom', 'Wasser', 'Plakatierung'], s['cat'])
+    r = c.ops(dict(o='add', t='cat', id=-1, d=dict(n='Musik', c='#111', w='gema')), dict(o='add', t='task', id=-2, d=dict(p=p, text='GEMA', cat=-1)), dict(o='add', t='event', id=-3, d=dict(p=p, title='Z', date='2027-01-01', cat=0)))['map']; k, t, e = (r[x] for x in ('-1', '-2', '-3'))
+    check('Neue Kategorie im selben Paket verwendbar, 0 = keine, leer = automatisch', one('task', t)['cat'] == k and one('event', e)['cat'] == 0 and one('task', c.add('task', p=p, text='x'))['cat'] is None); check('Konflikt', c.set('task', t, cat=[None, 0])['conflict'] == {'cat': k}); c.rm('cat', k); check('Geloeschte Kategorie nicht mehr waehlbar', c.set('event', e, cat=[0, k])['c']['cat'] is None)
+    f = c.field('Strom'); m = c.add('mark', p=p, f=f, k='pay', date='2027-01-02'); check('Bezahlt', one('mark', m) == dict(id=m, p=p, f=f, k='pay', date='2027-01-02', back='')); check('Kaution zurueck', c.set('mark', m, back=['', '2027-02-01']).get('ok')); check('fremdes Feld', c.ops(dict(o='add', t='mark', id=-1, d=dict(p=p, f=99999, k='pay')))['res'][0].get('gone') == 1)
+    c.rm('mark', m); c.set('event', e, done=[0, 1]); j = [x['text'] for x in c.get(f'journal&place={p}')[1]['entries']]; check('Verlauf', j[:2] == ['Termin „Z“ am 01.01.2027 erledigt', 'Strom wieder offen'] and 'Strom: Kaution zurück' in j and 'Strom bezahlt' in j, j)
+
+run([werte, paket, kategorien, loeschen, dateien, verlauf, einstellungen, anmeldung])

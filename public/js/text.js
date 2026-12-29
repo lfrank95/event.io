@@ -76,6 +76,7 @@ let S = {
   words: [],
   fields: [],
   terms: [],
+  cats: [],
   cards: [],
   draft: null,
   sort: LS.get('sort', 'recent'),

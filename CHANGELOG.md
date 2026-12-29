@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## [0.3.0] - 2026-12-29
 
+A place now opens with an **overview** for looking things up; the familiar form is one animated click away under "Bearbeiten".
+
+- **Overview**: next show, what is due and what is still to be paid at a glance, followed by everything coming up in order, contacts with call button, costs, files and what is still missing. Tapping a line opens only that part and returns afterwards.
+- **Tick off everything**: tasks, appointments, poster dates, and costs once they are paid. Deposits can be marked as returned.
+- **Categories** (power, water, posters, site) with your own names, colours and recognition words in the settings. They are recognised automatically, can be changed with a tap and filter the overview.
+- **Files** show their status (signed, filled in, …) and category in neatly aligned columns. File statuses and their colours can be managed in the settings.
+- **Quick entry**: one line for tasks, appointments, shows, contacts, costs, notes and "Strom bezahlt". The app recognises what is meant.
+- Tasks and appointments share one list and one input in the form.
 - Fixed: cost fields with a single line had a yellow frame.
 
 ## [0.2.2] - 2026-12-29

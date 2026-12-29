@@ -23,14 +23,14 @@ def update():
     sql("""update settings set sync_config='{"caldav":{"url":"http://x/","interval":"hourly","%s":[%d]}}'""" % (('syncColumns', 1) if PAKET28 else ('excludedColumns', 2)))
     os.makedirs(f'{DIR}/web/uploads/2026/01'); open(f'{DIR}/web/uploads/2026/01/a.pdf', 'w').write('alt')
     from concurrent.futures import ThreadPoolExecutor
-    cs = list(ThreadPoolExecutor(5).map(lambda _: Client(), range(5))); check('5 gleichzeitige erste Anfragen', len(cs) == 5 and sql('select version from schema_version') == '32' and sql('select count(*) from places') == '2')
+    cs = list(ThreadPoolExecutor(5).map(lambda _: Client(), range(5))); check('5 gleichzeitige erste Anfragen', len(cs) == 5 and sql('select version from schema_version') == '33' and sql('select count(*) from places') == '2')
     c = cs[0]; s = c.state(); p = next(x for x in s['place'] if x['id'] == 7); city = next(x for x in s['place'] if x['kind'] == 'city'); name = {f['id']: f['name'] for f in s['field']}; val = {name[v['f']]: v['v'] for v in s['val'] if v['p'] == 7}
     check('Platz mit Notizen', (p['city'], p['place'], p['col']) == ('Mainz', 'Messe', 1) and p['note'].split('\n') == ['Notiz', 'Eva Klein: ruft zurueck', 'Begehung: Helm', 'Termin ohne Datum: Offen'], p['note'])
     check('Felder', val == {'Platztyp': 'Festplatz', 'Adresse': 'Weg 1, 55116 Mainz', 'Platzmiete': '450,50 €', 'Schranke': 'true', 'Strom': '63 A'}, val)
     check('Kontakte', [(x['id'], x['p'] == city['id'], x['name'], x['job'], x['tel'], x['main']) for x in s['person']] == [(11, False, 'Eva Klein', 'Bauamt', '0611 1, 0171 2', 1), (12, True, 'Rot', 'Amt', '', 0)], s['person'])
     ev = {x['title']: (x['date'], x['end'], x['from'], x['to']) for x in s['event']}; check('Termine', ev == {'Begehung': ('2027-01-05', '', '14:00', '15:30'), 'Aufbau': ('2027-01-05', '2027-01-07', '08:00', '18:00')}, ev); check('Vorstellungen in eigener Liste', [(x['p'], x['date'], x['from'], x['note']) for x in s['show']] == [(7, '2027-02-07', '' if PAKET28 else '15:00', '')], s['show'])
     check('Aufgabe und Datei', s['task'][0]['text'] == 'Antrag' and s['task'][0]['done'] == 1 and (s['file'][0]['name'], s['file'][0]['ext'], s['file'][0]['size']) == ('Vertrag alt', 'pdf', 3) and c.s.get(BASE + 'api.php?action=download_file&id=41').content == b'alt', s['file'])
-    check('Spaltenauswahl und Verlauf', [x['cal'] for x in s['col']] == [1, 0] and c.get('journal&place=7')[1]['entries'][0]['text'] == 'etwas getan', s['col']); check('Vorschlaege da, danach weiterarbeiten', len(s['term']) == 75 and c.add('task', p=7, text='neu') > 31)
+    check('Spaltenauswahl und Verlauf', [x['cal'] for x in s['col']] == [1, 0] and c.get('journal&place=7')[1]['entries'][0]['text'] == 'etwas getan', s['col']); check('Vorschlaege da, danach weiterarbeiten', len(s['term']) == 76 and len(s['cat']) == 4 and c.add('task', p=7, text='neu') > 31)
 def mail():
     "Serienmail"
     got = []

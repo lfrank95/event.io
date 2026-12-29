@@ -37,7 +37,7 @@ function draw() {
               .map(x => {
                 const o = x.tasks.filter(t => !t.done).length,
                   pl = plan(x),
-                  d = [...x.dates, ...firm(x).map(e => ({ ...e, kind: 'show' })), ...pl.events.filter(e => e.kind === 'show')]
+                  d = [...x.dates.filter(e => !e.done), ...firm(x).map(e => ({ ...e, kind: 'show' })), ...pl.events.filter(e => e.kind === 'show')]
                     .filter(e => (e.end || e.date) >= off(0))
                     .sort((a, b) => (a.date + a.from).localeCompare(b.date + b.from))[0];
                 LAST = pl.last;
@@ -97,7 +97,7 @@ function draw() {
     ],
     all = [
       ...S.cards.flatMap(c => c.tasks.filter(t => t.date && !t.done).map(t => ({ ...t, title: t.text, kind: 'todo', c, sub: late(t) ? 'überfällig' : '' }))),
-      ...S.cards.flatMap(c => c.dates.filter(d => !d.end || innerWidth < 820).map(d => ({ ...d, c, kind: '' }))),
+      ...S.cards.flatMap(c => c.dates.filter(d => !d.end || innerWidth < 820).map(d => ({ ...d, c, kind: d.done ? 'past' : '' }))),
       ...inCal.flatMap(c =>
         firm(c)
           .filter(d => !d.end || innerWidth < 820)
@@ -212,7 +212,8 @@ function drawCard() {
   $('c-h').innerHTML = isCity(c)
     ? `${esc(c.city)} <span class="sep">–</span> ganze Stadt`
     : `<button id="c-loc" title="Stadt oder Platz ändern">${esc(c.city)} <span class="sep">–</span> ${esc(c.place)}</button>`;
-  $('t-n').textContent = c.tasks.length ? c.tasks.filter(t => t.done).length + ' von ' + c.tasks.length : '';
+  const todo = [...c.tasks, ...c.dates];
+  $('t-n').textContent = todo.length ? `${todo.filter(t => t.done).length} von ${todo.length} erledigt` : '';
   const line = (k, o, main, extra = '', pre = '', cls = '') =>
     edit && edit.k === k && edit.id === o.id
       ? editor(k, o)
@@ -236,6 +237,9 @@ function drawCard() {
         'dates',
         d,
         `${esc(d.title)}<span class="kc">${bdg(nice(d.date) + (d.end ? ' bis ' + nice(d.end) : ''), 'dat')}${d.from ? bdg(d.from + (d.to ? ' bis ' + d.to : '') + ' Uhr') : ''}</span>`,
+        '',
+        `<button class="flat chk" tabindex="-1" aria-label="${d.done ? 'Wieder öffnen' : 'Abhaken'}">${d.done ? IC.on : IC.box}</button>`,
+        d.done ? 'x' : '',
       ),
     )
     .join('');
@@ -265,6 +269,7 @@ function drawCard() {
     combo($('e-job'), jobIdeas($('e-job')), () => $('e-job').focus());
     combo($('e-org'), orgIdeas, () => $('e-org').focus());
   }
+  if (look) drawOv();
 }
 // Geplantes zuerst (naechste oben), darunter Gewesenes (letzte oben). Was in der Platzmiete steht, erscheint von selbst mit.
 let allPast = false;
@@ -345,8 +350,7 @@ function drawFields() {
     noteBase = c.note;
   }
   $('jump').innerHTML = [
-    ['tasks', 'Aufgaben', c.tasks.filter(t => !t.done).length],
-    ['dates', 'Termine', c.dates.length],
+    ['tasks', 'Aufgaben und Termine', [...c.tasks, ...c.dates].filter(t => !t.done).length],
     ['shows', 'Vorstellungen', c.shows.length],
     ['people', 'Kontakte', c.people.length],
     ['fields', 'Details', Object.values(c.f).filter(v => v !== '' && v !== undefined).length],
@@ -358,11 +362,13 @@ function drawFields() {
     .join('');
 }
 function editField(n) {
+  if (look) setLook(false, 'fields');
   const f = def(n),
     c = card();
   if (f.type === 'bool' && typeof c.f[n] === 'boolean') {
     setField(n, !c.f[n]);
     rowBtn('fields', n)?.focus();
+    home();
     return;
   }
   fe = n;
@@ -430,6 +436,7 @@ function saveField(step) {
     if (step === null) {
       fe = null;
       drawFields();
+      home();
     } else $('fe').oninput();
     return;
   }
@@ -442,10 +449,12 @@ function saveField(step) {
     setTimeout(() => toast(`${n} wurde gerade auch von jemand anderem geändert.`, () => setField(n, theirs), 'Andere Fassung'));
   if (enc(mine) !== feBase || enc(theirs) === feBase) setField(n, mine);
   else draw();
-  if (step === null) return;
+  // ein Klick auf das naechste Feld loest erst "verlassen" aus: dann hier bleiben, sonst zurueck zum Ueberblick
+  if (step === null) return void (document.activeElement?.closest('#card .cols') || home());
   const to = step ? list[i + step] : null;
   if (to) (editField.call(null, to), def(to).type === 'bool' && rowBtn('fields', to)?.focus());
   else step ? $('a-fields').focus() : rowBtn('fields', n)?.focus();
+  if (!step) home();
 }
 const nicer = (f, v) =>
   f.type === 'info' ? pretty(v, f.name) : f.type === 'text' ? ((v = ex(v, 'f:' + f.name)), /adresse|anschrift|ort/i.test(f.name) ? capName(v) : tidy(v)) : v;
@@ -453,6 +462,7 @@ function setField(n, v) {
   const c = card();
   if (JSON.stringify(c.f[n] ?? '') !== JSON.stringify(v)) {
     c.f[n] = v;
+    if (enc(v) === '') unpay(c, n);
     touch(c);
     draw();
     flash(rowBtn('fields', n)?.closest('li'));
@@ -468,17 +478,25 @@ function setField(n, v) {
   }
   draw();
 }
+// Steht im Feld nichts mehr, gibt es auch nichts Bezahltes
+function unpay(c, n) {
+  const l = c.marks.filter(m => m.k === 'pay' && m.f === def(n).id);
+  c.marks = c.marks.filter(m => !l.includes(m));
+  return l;
+}
 function clearField(n) {
   const c = card(),
     o = c.f[n],
     was = c.at;
   if (o === undefined || o === '') return;
   delete c.f[n];
+  const paid = unpay(c, n);
   touch(c);
   draw();
   (rowBtn('fields', n) || $('a-fields')).focus();
   toast(`${n} geleert`, () => {
     c.f[n] = o;
+    c.marks.push(...paid);
     c.at = was;
     draw();
   });
@@ -674,7 +692,7 @@ $('jump').onclick = e => {
   const b = e.target.closest('[data-j]');
   if (b) $('s-' + b.dataset.j).scrollIntoView({ block: 'start' });
 };
-['tasks', 'dates', 'shows', 'people', 'fields', 'note', 'files'].forEach(k =>
+['tasks', 'shows', 'people', 'fields', 'note', 'files'].forEach(k =>
   document.querySelector('#s-' + k + ' h3').insertAdjacentHTML('afterbegin', `<span class="hi">${IC[k]}</span>`),
 );
 function drawStat() {
@@ -741,12 +759,15 @@ function openCard(id) {
   $('find').close();
   draw();
   drawStat();
+  flt = 0;
+  const e = empty(card());
+  setLook(!e); // eine leere Karte gleich zum Ausfuellen
   $('card').showModal();
   $('card').scrollTop = 0;
-  $('a-tasks').focus();
-  if (matchMedia('(hover:none)').matches) $('a-tasks').blur();
+  (e && !matchMedia('(hover:none)').matches ? $('a-tasks') : $('card')).focus();
 }
 function startEdit(k, id) {
+  if (look) setLook(false, k === 'dates' ? 'tasks' : k);
   edit = { k, id: +id, at: card().at };
   edit.base = structuredClone(card()[k].find(x => x.id === +id));
   edit.was = structuredClone(edit.base);
@@ -757,11 +778,13 @@ function startEdit(k, id) {
   i.focus();
   i.select();
 }
+const inputOf = k => $('a-' + (k === 'dates' ? 'tasks' : k)) || $('file');
 function endEdit() {
   const e = edit;
   edit = null;
   draw();
-  if (e) (rowBtn(e.k, e.id) || $('a-' + e.k) || $('file')).focus();
+  if (e) (rowBtn(e.k, e.id) || inputOf(e.k)).focus();
+  home();
 }
 function saveEdit() {
   if (!applyEdit()) return;
@@ -881,7 +904,8 @@ function del(k, id) {
   edit = null;
   draw();
   const n = a[Math.min(i, a.length - 1)];
-  ((n && rowBtn(k, n.id)) || $('a-' + k) || $('file')).focus();
+  ((n && rowBtn(k, n.id)) || inputOf(k)).focus();
+  home();
   toast('Gelöscht', () => {
     a.splice(i, 0, o);
     c.at = was;
@@ -889,14 +913,14 @@ function del(k, id) {
     rowBtn(k, o.id)?.focus();
   });
 }
-function toggle(id) {
-  const t = card().tasks.find(x => x.id === +id);
+function toggle(k, id) {
+  const t = card()[k].find(x => x.id === +id);
   t.done = !t.done;
   touch(card());
   draw();
-  rowBtn('tasks', id)?.focus();
+  rowBtn(k, id)?.focus();
   mo(
-    rowBtn('tasks', id)?.closest('li').querySelector('.chk svg'),
+    rowBtn(k, id)?.closest('li').querySelector('.chk svg'),
     [{ transform: 'scale(.6)' }, { transform: 'scale(1.15)', offset: 0.6 }, { transform: 'none' }],
     260,
   );
@@ -904,11 +928,11 @@ function toggle(id) {
 function hint(k) {
   const v = $('a-' + k).value.trim(),
     h = $('h-' + k);
+  if (v && k === 'tasks' && /dates|shows/.test(guess(v))) k = 'dates';
   h.classList.remove('bad');
   if (!v) {
     h.textContent = {
-      tasks: '',
-      dates: 'Einfach schreiben: „morgen 9:30 Telefonat“ oder „5.1.' + day(off(8)).getFullYear() + ' 14-16 Uhr Begehung“. Das Jahr kommt von selbst dazu.',
+      tasks: 'Aufgaben und Termine in einer Zeile: „Vertrag prüfen“, „Bauzaun bis 12.1.“ oder „5.1. 14-16 Uhr Begehung“.',
       shows: 'Auch mehrere: „10.1. + 17.1. 15 und 18 Uhr“. Frühere mit Jahr: „12.05.2024 ausverkauft“ oder nur „Mai 2024“.',
       people: 'Firma oder Behörde und wofür einfach dazuschreiben: „Herr Weber, Stadtwerke, Strom“.',
       fields:
@@ -918,12 +942,12 @@ function hint(k) {
   }
   if (k === 'tasks') {
     const d = parseTask(v);
-    h.innerHTML = d.date ? `Wird: <b>${esc(d.text)}</b>, fällig ${taskWhen(d)}` : '';
+    h.innerHTML = d.date ? `Aufgabe: <b>${esc(d.text)}</b>, fällig ${taskWhen(d)}` : '';
   }
   if (k === 'dates') {
     const d = parseDate(v);
     h.innerHTML = d.date
-      ? `${d.items.length > 1 ? d.items.length + ' Termine' : 'Wird'}: <b>${esc(d.title)}</b>, ${d.items.map(o => when({ ...d, date: o.from, end: o.to })).join(' und ')}`
+      ? `${d.items.length > 1 ? d.items.length + ' Termine' : 'Termin'}: <b>${esc(d.title)}</b>, ${d.items.map(o => when({ ...d, date: o.from, end: o.to })).join(' und ')}`
       : 'Wann? Zum Beispiel „Di 14 Uhr“ dazuschreiben.';
   }
   if (k === 'shows') {
@@ -951,18 +975,21 @@ function hint(k) {
         .join(' · ');
   }
 }
-function add(k) {
+// art: was die Schnellzeile daraus machen soll; sonst entscheidet der Text (Uhrzeit oder "Begehung" = Termin)
+function add(k, art) {
   const i = $('a-' + k),
     v = i.value.trim();
   if (!v) return;
-  const c = card();
-  if (k === 'tasks') {
+  const c = card(),
+    dates = k === 'tasks' && (art === 'dates' || (!art && /dates|shows/.test(guess(v))));
+  if (k === 'tasks' && !dates) {
     c.tasks.push({ ...T(''), ...parseTask(v) });
   }
-  if (k === 'dates') {
+  if (dates) {
     const d = parseDate(v);
     if (!d.date) {
-      $('h-dates').classList.add('bad');
+      hint(k);
+      $('h-tasks').classList.add('bad');
       return;
     }
     // "3.2. 15 Uhr Vorstellung" gehoert zu den Vorstellungen, auch wenn es hier getippt wurde
@@ -1051,7 +1078,21 @@ function autoNew() {
     has = d.name || d.org || d.tel || d.mail || d.job || d.role,
     who = has ? [P(p.anrede, p.name, d.role || p.role, d.tel || p.tel, d.mail || p.mail, d.job || p.job, d.org || p.org)] : [];
   if (!fresh) {
-    fresh = { id: newId(), at: stamp(), city: d.city, place: d.place, col: newCol, tasks: [], dates: [], shows: [], f: {}, note: '', files: [], people: who };
+    fresh = {
+      id: newId(),
+      at: stamp(),
+      city: d.city,
+      place: d.place,
+      col: newCol,
+      tasks: [],
+      dates: [],
+      shows: [],
+      marks: [],
+      f: {},
+      note: '',
+      files: [],
+      people: who,
+    };
     S.cards.push(fresh);
     const twin = S.cards.find(c => c !== fresh && c.city === d.city && c.place.toLowerCase() === d.place.toLowerCase());
     $('n-hint').textContent = twin
@@ -1214,7 +1255,6 @@ combo($('n-city'), cities);
 combo($('n-place'), places);
 combo($('l-city'), cities);
 combo($('l-place'), places);
-combo($('a-tasks'), taskIdeas, () => again($('a-tasks'))());
 // Kosten-Zeile: erst Feldnamen, danach passende Werte; nach "+" oder Komma beginnt ein neues Stueck
 const lastCut = (v, re) => {
   let c = 0;
@@ -1265,8 +1305,12 @@ const orgIdeas = () => sug('orgs');
 orgIdeas.open = true;
 combo($('n-org'), orgIdeas, () => $('n-org').focus());
 combo($('n-job'), jobIdeas($('n-job')), () => $('n-job').focus());
-const di = $('a-dates'),
-  dIdeas = () => sug('dates').map(x => di.value.slice(0, dIdeas.cut()) + x);
+// vorne ein Datum oder eine Uhrzeit: danach passen Termine und Aufgaben, sonst Aufgaben zuerst
+const di = $('a-tasks'),
+  dIdeas = () => {
+    const c = dIdeas.cut();
+    return c ? [...sug('dates'), ...taskIdeas()].map(x => di.value.slice(0, c) + x) : [...new Set([...taskIdeas(), ...sug('dates')])];
+  };
 dIdeas.cut = () =>
   lastCut(
     di.value,
@@ -1345,7 +1389,22 @@ let town = null;
 function cityCard(city) {
   let c = S.cards.find(x => isCity(x) && x.city === city);
   if (!c) {
-    c = { id: newId(), kind: 'city', at: Date.now(), city, place: '', col: -1, tasks: [], dates: [], shows: [], people: [], files: [], f: {}, note: '' };
+    c = {
+      id: newId(),
+      kind: 'city',
+      at: Date.now(),
+      city,
+      place: '',
+      col: -1,
+      tasks: [],
+      dates: [],
+      shows: [],
+      people: [],
+      files: [],
+      marks: [],
+      f: {},
+      note: '',
+    };
     S.cards.push(c);
   }
   return c;
@@ -1880,6 +1939,20 @@ const SETS = {
     () =>
       `<p class="dim">Welche Felder es gibt, ob sie immer da stehen, auf dem Board erscheinen oder zur Summe zählen.</p><div class="kc fl">${S.fields.map(f => bdg(esc(f.name) + ` <em>${TYPES[f.type]}</em>`)).join('')}</div><button id="s-fields2" style="margin-top:14px">Felder anpassen</button>`,
   ],
+  cats: [
+    'Kategorien',
+    'Strom, Wasser, Plakatierung …',
+    () => `<p class="dim">Kategorien sortieren Dateien, Aufgaben, Termine, Kontakte und Kosten. An den Wörtern erkennt die App von selbst, was wohin gehört.</p>${S.cats.map(k => `<div class="cs" style="--c:${k.c}" data-kid="${k.id}"><input id="kn${k.id}" data-kn value="${esc(k.n)}" aria-label="Name"><div class="pal" role="group" aria-label="Farbe">${PAL.map(p => `<button data-kp="${p}" style="--c:${p}" aria-label="Farbe" aria-pressed="${p === k.c}"></button>`).join('')}</div><span class="csb"><button class="flat" data-kd aria-label="${esc(k.n)} löschen"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button></span><label class="kw">Erkennt die App an<input data-kw value="${esc(k.w)}"></label></div>`).join('')}<button data-ka>+ Kategorie</button>
+  <h3>Stand von Dateien</h3><p class="dim">Die Schildchen hinter dem Dateinamen. Antippen wechselt die Farbe.</p><div class="kc fl">${S.terms
+    .filter(t => t.in.includes('tags'))
+    .map(
+      t =>
+        `<span class="stg"><button class="stb ${t.c || 'dep'}" data-ktc="${t.id}">${esc(t.t)}</button><button class="flat" data-ktd="${t.id}" aria-label="${esc(t.t)} löschen">×</button></span>`,
+    )
+    .join(
+      '',
+    )}</div><form id="f-tg" class="add" style="margin-top:12px"><input id="tg-new" autocomplete="off" placeholder="Neuer Stand, z. B. eingereicht" aria-label="Neuer Stand"><button>Hinzufügen</button></form>`,
+  ],
   terms: [
     'Vorschläge',
     'Begriffe, Kürzel und wo sie auftauchen',
@@ -2228,7 +2301,7 @@ $('card').addEventListener('click', e => {
   else if (e.target.dataset.rm) del('files', e.target.dataset.rm);
   else if (r?.dataset.k === 'fields') editField(r.dataset.id);
   else if (e.target.closest('.opn'));
-  else if (e.target.closest('.chk')) toggle(r.dataset.id);
+  else if (e.target.closest('.chk')) toggle(r.dataset.k, r.dataset.id);
   else if (e.target.closest('.main')) startEdit(r.dataset.k, r.dataset.id);
   else if (e.target.id === 'e-esc') dropEdit();
   else if (e.target.id === 'e-del') del(edit.k, edit.id);
@@ -2309,11 +2382,18 @@ document.addEventListener('keydown', e => {
     fe = null;
     drawFields();
     rowBtn('fields', n)?.focus();
+    home();
     return;
   }
   if (e.key === 'Escape' && edit) {
     e.preventDefault();
     endEdit();
+    return;
+  }
+  if (e.key === 'Escape' && open && !e.defaultPrevented && !document.querySelector('dialog[open]:not(#card)') && (solo || !$('cpop').hidden)) {
+    e.preventDefault();
+    if ($('cpop').hidden) $('back').click();
+    else $('cpop').hidden = true;
     return;
   }
   if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !el.value && $('toast').matches(':popover-open') && !$('toast-u').hidden) {
@@ -2338,9 +2418,9 @@ document.addEventListener('keydown', e => {
     } else if (e.key === 'Delete' && r.dataset.k === 'fields') {
       e.preventDefault();
       clearField(r.dataset.id);
-    } else if (e.key === ' ' && r.dataset.k === 'tasks') {
+    } else if (e.key === ' ' && /tasks|dates/.test(r.dataset.k)) {
       e.preventDefault();
-      toggle(r.dataset.id);
+      toggle(r.dataset.k, r.dataset.id);
     } else if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey && r.dataset.k === 'people') {
       const m = r.querySelector('[data-copy]');
       if (m) {

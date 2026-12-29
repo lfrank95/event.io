@@ -13,8 +13,8 @@
 const TAB = [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join('');
 const B = new Map(),
   TRASH = new Map(); // 'art:id' -> Zeile, 'val:platz:feld' -> Text, 'pref:x' -> Wert
-const LISTS = { task: 'tasks', event: 'dates', show: 'shows', person: 'people', file: 'files' };
-const ORDER = ['pref', 'col', 'field', 'term', 'place', 'task', 'event', 'show', 'person', 'file', 'val'];
+const LISTS = { task: 'tasks', event: 'dates', show: 'shows', person: 'people', file: 'files', mark: 'marks' };
+const ORDER = ['pref', 'col', 'field', 'term', 'cat', 'place', 'task', 'event', 'show', 'person', 'file', 'mark', 'val'];
 let SYNC = null,
   VERSION = '';
 const MAIL = { template: '', link: '' };
@@ -106,6 +106,7 @@ const ROW = {
     pos: i,
   }),
   term: t => ({ t: t.t, k: t.k || '', in: [...t.in], o: t.o || '', c: t.c || '' }),
+  cat: k => ({ n: k.n, c: k.c, w: k.w }),
   place: c => ({
     kind: c.kind || 'place',
     col: c.kind === 'city' ? null : (COLS[c.col]?.[3] ?? null),
@@ -114,8 +115,8 @@ const ROW = {
     note: c.note || '',
     at: Math.round(c.at),
   }),
-  task: (t, c) => ({ p: c.id, text: t.text, done: n01(t.done), date: t.date || '', from: t.from || '', to: t.to || '', bis: n01(t.bis) }),
-  event: (d, c) => ({ p: c.id, title: d.title, date: d.date, end: d.end || '', from: d.from || '', to: d.to || '' }),
+  task: (t, c) => ({ p: c.id, text: t.text, done: n01(t.done), date: t.date || '', from: t.from || '', to: t.to || '', bis: n01(t.bis), cat: t.cat ?? null }),
+  event: (d, c) => ({ p: c.id, title: d.title, date: d.date, end: d.end || '', from: d.from || '', to: d.to || '', done: n01(d.done), cat: d.cat ?? null }),
   show: (d, c) => ({ p: c.id, date: d.date, end: d.end || '', from: d.from || '', to: d.to || '', note: d.note || '' }),
   person: (p, c) => ({
     p: c.id,
@@ -128,7 +129,8 @@ const ROW = {
     mail: p.mail || '',
     main: n01(p.main),
   }),
-  file: (f, c) => ({ p: c.id, name: f.name, tags: [...f.tags] }),
+  file: (f, c) => ({ p: c.id, name: f.name, tags: [...f.tags], cat: f.cat ?? null }),
+  mark: (m, c) => ({ p: c.id, f: m.f ?? null, k: m.k, date: m.date || '', back: m.back || '' }),
 };
 function rows() {
   const m = new Map(),
@@ -138,6 +140,7 @@ function rows() {
   COLS.forEach((c, i) => put('col', (c[3] ??= newId()), ROW.col(c, i)));
   S.fields.forEach((f, i) => put('field', (f.id ??= newId()), ROW.field(f, i)));
   S.terms.forEach(t => put('term', t.id, ROW.term(t)));
+  S.cats.forEach(k => put('cat', k.id, ROW.cat(k)));
   S.cards.forEach(c => {
     put('place', c.id, ROW.place(c));
     for (const t in LISTS)
@@ -410,13 +413,13 @@ const LABEL = {
   name: 'Der Name',
   text: 'Die Aufgabe',
   title: 'Der Titel',
-  done: 'Die Aufgabe',
+  done: 'Der Haken',
+  cat: 'Die Kategorie',
   date: 'Das Datum',
   from: 'Die Uhrzeit',
   to: 'Die Uhrzeit',
   tel: 'Die Nummer',
   mail: 'Die E-Mail',
-  org: 'Die Firma',
   org: 'Die Firma',
   role: 'Die Position',
   job: 'Die Zuständigkeit',
@@ -452,9 +455,15 @@ function remap(a, b) {
   });
   S.fields.forEach(s);
   S.terms.forEach(s);
+  S.cats.forEach(s);
   S.cards.forEach(c => {
     s(c);
-    for (const t in LISTS) c[LISTS[t]].forEach(s);
+    for (const t in LISTS)
+      c[LISTS[t]].forEach(x => {
+        s(x);
+        if (x.cat === a) x.cat = b;
+        if (t === 'mark' && x.f === a) x.f = b;
+      });
   });
   if (open === a) {
     open = b;
@@ -466,8 +475,8 @@ function remap(a, b) {
   }
   if (te === a) te = b;
   if (drawCard.id === a) drawCard.id = b;
-  document.querySelectorAll(`[data-id="${a}"],[data-card="${a}"],[data-pid="${a}"],[data-te="${a}"]`).forEach(e => {
-    for (const k of ['id', 'card', 'pid', 'te']) if (e.dataset[k] === String(a)) e.dataset[k] = b;
+  document.querySelectorAll(['id', 'card', 'pid', 'te', 'kid', 'ktc', 'ktd', 'gid', 'ftag'].map(k => `[data-${k}="${a}"]`).join()).forEach(e => {
+    for (const k of ['id', 'card', 'pid', 'te', 'kid', 'ktc', 'ktd', 'gid', 'ftag']) if (e.dataset[k] === String(a)) e.dataset[k] = b;
   });
   document.querySelectorAll('[data-ids]').forEach(
     e =>
@@ -484,6 +493,7 @@ function where(t, id) {
   if (t === 'place') return { o: S.cards.find(x => x.id === id), l: S.cards };
   if (t === 'field') return { o: S.fields.find(x => x.id === id), l: S.fields };
   if (t === 'term') return { o: S.terms.find(x => x.id === id), l: S.terms };
+  if (t === 'cat') return { o: S.cats.find(x => x.id === id), l: S.cats };
   if (t === 'col') return { o: COLS.find(x => x[3] === id), l: COLS };
   for (const c of S.cards) {
     const l = c[LISTS[t]],
@@ -573,6 +583,7 @@ function build(t, r) {
   }
   if (t === 'field') return S.fields.splice(Math.min(r.pos, S.fields.length), 0, { ...r, always: !!r.always, board: !!r.board, head: !!r.head, sum: !!r.sum });
   if (t === 'term') return S.terms.push({ ...r, in: [...r.in] });
+  if (t === 'cat') return S.cats.push({ ...r });
   if (t === 'place')
     return S.cards.push({
       id,
@@ -593,6 +604,7 @@ function build(t, r) {
       shows: [],
       people: [],
       files: [],
+      marks: [],
       f: {},
     });
   const c = S.cards.find(c => c.id === r.p);
@@ -702,7 +714,7 @@ function load() {
         first = !ready,
         ev = [];
       for (const k in s.pref) if (!same(B.get('pref:' + k), s.pref[k])) ev.push({ o: 'pref', k, v: s.pref[k] });
-      for (const t of ['col', 'field', 'term', 'place', 'task', 'event', 'show', 'person', 'file'])
+      for (const t of ORDER.slice(1, -1))
         for (const r of s[t]) {
           const key = t + ':' + r.id,
             b = B.get(key);

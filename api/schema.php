@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 // Automatische Datenbank-Anpassungen. Laeuft bei jedem Verbindungsaufbau (eine kleine Abfrage) und hebt aeltere
 // Datenbanken selbststaendig auf den aktuellen Stand - keine Handarbeit noetig. Alle Schritte sind wiederholbar.
-const SCHEMA_VERSION = 32;
+const SCHEMA_VERSION = 33;
 require_once __DIR__ . '/defaults.php';
 
 function ensure_schema(PDO $pdo): void
@@ -20,8 +20,9 @@ function ensure_schema(PDO $pdo): void
         if ($v < 30) schema_30_tables($pdo);
         schema_31_tables($pdo);
         schema_32_tables($pdo);
+        schema_33_tables($pdo);
         $pdo->beginTransaction();
-        try { if ($v < 30) schema_30_data($pdo); if ($v < 31) schema_31_data($pdo); schema_32_data($pdo); $pdo->exec('DELETE FROM schema_version'); $pdo->exec('INSERT INTO schema_version (version) VALUES (' . SCHEMA_VERSION . ')'); $pdo->commit(); }
+        try { if ($v < 30) schema_30_data($pdo); if ($v < 31) schema_31_data($pdo); schema_32_data($pdo); if ($v < 33) schema_33_data($pdo); $pdo->exec('DELETE FROM schema_version'); $pdo->exec('INSERT INTO schema_version (version) VALUES (' . SCHEMA_VERSION . ')'); $pdo->commit(); }
         catch (Throwable $e) { if ($pdo->inTransaction()) $pdo->rollBack(); throw $e; }
     } finally { $pdo->query("SELECT RELEASE_LOCK('kanban_schema')")->fetchColumn(); }
 }
@@ -201,4 +202,22 @@ function schema_32_data(PDO $pdo): void
         [$a, $b] = preg_match('/^(.*?)\s+((?:(?:von|van|de|der|den|dem|zu|zum|zur)\s+)*\S+)$/iu', trim($u['full_name']), $m) ? [$m[1], $m[2]] : [trim($u['full_name']), ''];
         $up->execute([mb_substr($a, 0, 80), mb_substr($b, 0, 80), $u['id']]);
     }
+}
+
+// ---------- 0.3.0: Kategorien, Haken fuer Termine, Bezahltes und Plakate ----------
+function schema_33_tables(PDO $pdo): void
+{
+    $pdo->exec("CREATE TABLE IF NOT EXISTS cats (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(60) NOT NULL, color VARCHAR(20) NOT NULL DEFAULT '', words VARCHAR(500) NOT NULL DEFAULT '', deleted_at DATETIME NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    // cat_id: leer = von selbst erkennen, 0 = ausdruecklich keine
+    foreach (['tasks', 'events', 'docs'] as $t) $pdo->exec("ALTER TABLE $t ADD COLUMN IF NOT EXISTS cat_id INT NULL");
+    $pdo->exec('ALTER TABLE events ADD COLUMN IF NOT EXISTS done TINYINT(1) NOT NULL DEFAULT 0');
+    $pdo->exec("CREATE TABLE IF NOT EXISTS marks (id INT AUTO_INCREMENT PRIMARY KEY, place_id INT NOT NULL, FOREIGN KEY (place_id) REFERENCES places(id) ON DELETE CASCADE, field_id INT NULL, FOREIGN KEY (field_id) REFERENCES fields_tbl(id) ON DELETE CASCADE, kind VARCHAR(100) NOT NULL, date DATE NULL, back DATE NULL, deleted_at DATETIME NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+}
+function schema_33_data(PDO $pdo): void
+{
+    if (!$pdo->query('SELECT 1 FROM cats LIMIT 1')->fetchColumn()) {
+        $ins = $pdo->prepare('INSERT INTO cats (name, color, words) VALUES (?, ?, ?)');
+        foreach (DEFAULT_CATS as $c) $ins->execute($c);
+    }
+    if (!$pdo->query("SELECT 1 FROM terms WHERE term = 'ausgefüllt' LIMIT 1")->fetchColumn()) $pdo->exec("INSERT INTO terms (term, places, color) VALUES ('ausgefüllt', '[\"tags\"]', 'dat')");
 }

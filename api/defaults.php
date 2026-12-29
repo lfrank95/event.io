@@ -12,6 +12,12 @@ const DEFAULT_FIELDS = [   // Name, Art, immer zeigen, auf dem Board, Kopfzeile,
     ['Fläche', 'number', 0, 0, 0, 0, '', ''],
     ['Antwort bis', 'date', 0, 0, 0, 0, '', ''],
 ];
+const DEFAULT_CATS = [   // Name, Farbe, woran die App sie erkennt
+    ['Platz', '#1b8260', 'platz, miete, vertrag, begehung, lageplan, schlüssel, kaution'],
+    ['Strom', '#9a6c0e', 'strom, ampere, cee, verteiler, stadtwerke'],
+    ['Wasser', '#1f7f9c', 'wasser, hydrant, standrohr, schlauch'],
+    ['Plakatierung', '#9a3f8c', 'plakat, aufkleber, werbung, sondernutzung'],
+];
 const DEFAULT_TERMS = [   // Begriff, Kuerzel, taucht auf bei, eingebaute Erkennung, Farbe als Datei-Tag
     ['Genehmigung einreichen', '', ['tasks'], '', ''],
     ['Strom klären', '', ['tasks'], '', ''],

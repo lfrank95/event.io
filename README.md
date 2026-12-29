@@ -15,6 +15,7 @@
 
 - **Kanban board** grouped by city, with contacts, appointments, tasks, files, notes and custom fields per place or for a whole city.
 - **Understands what you type** (German): contacts, dates, rents, deposits and poster fees are recognised from a single line, neatly formatted and calculated.
+- **Overview per place**: what is due, what is still to be paid, whom to call, with tick boxes and your own colour-coded categories.
 - **Calendar and address book** built from the board; show days and poster periods appear on their own.
 - **Keyboard first**, with completion, undo and instant saving; equally usable on a phone.
 - **Real database schema** (MariaDB) — every card, contact and appointment is its own row; no JSON blobs.

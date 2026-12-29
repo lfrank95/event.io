@@ -121,9 +121,12 @@
         <div class="act"><button type="button" id="n-more">Fertig, nächste Anfrage</button><button class="go" id="n-save">Fertig</button></div>
       </form>
     </dialog>
-    <dialog id="card" aria-labelledby="c-h">
+    <dialog id="card" aria-labelledby="c-h" tabindex="-1">
       <div class="dh">
         <h2 id="c-h"></h2>
+        <span class="seg small mode" id="mode" role="group" aria-label="Ansicht"
+          ><button data-m="1">Überblick</button><button data-m="0">Bearbeiten</button></span
+        >
         <span id="c-who" class="who"></span
         ><button class="flat" data-close aria-label="Schließen">
           <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg>
@@ -140,20 +143,23 @@
         </div>
         <div class="act"><button type="button" id="l-esc">Abbrechen</button><button class="go">Speichern</button></div>
       </form>
+      <button id="back">‹ Zurück zum Überblick</button>
+      <div id="ov"></div>
       <ul class="rows head" id="l-head" aria-label="Platztyp und Adresse"></ul>
       <div class="stat" id="c-stat" role="radiogroup" aria-label="Status"></div>
       <div class="jump" id="jump"></div>
       <div class="cols">
         <div>
           <section id="s-tasks">
-            <h3>Aufgaben <span class="dim small" id="t-n"></span></h3>
+            <h3>Aufgaben und Termine <span class="dim small" id="t-n"></span></h3>
             <ul class="rows" id="l-tasks"></ul>
+            <ul class="rows" id="l-dates"></ul>
             <form class="add" data-kind="tasks">
               <div class="cb">
                 <input
                   id="a-tasks"
-                  placeholder="Neue Aufgabe"
-                  aria-label="Neue Aufgabe"
+                  placeholder="„Bauzaun anfragen“ oder „12.1. 15 Uhr Begehung“"
+                  aria-label="Neue Aufgabe oder neuer Termin"
                   role="combobox"
                   aria-expanded="false"
                   enterkeyhint="done"
@@ -163,25 +169,6 @@
               <button>Hinzufügen</button>
             </form>
             <p class="hint" id="h-tasks"></p>
-          </section>
-          <section id="s-dates">
-            <h3>Termine</h3>
-            <ul class="rows" id="l-dates"></ul>
-            <form class="add" data-kind="dates">
-              <div class="cb">
-                <input
-                  id="a-dates"
-                  placeholder="12.01. 15 Uhr Begehung"
-                  aria-label="Neuer Termin"
-                  role="combobox"
-                  aria-expanded="false"
-                  enterkeyhint="done"
-                  autocomplete="off"
-                />
-              </div>
-              <button>Hinzufügen</button>
-            </form>
-            <p class="hint" id="h-dates"></p>
           </section>
           <section id="s-shows">
             <h3>Vorstellungen <span class="dim small" id="w-n2"></span></h3>
@@ -249,9 +236,22 @@
           </section>
         </div>
       </div>
+      <div class="qk" id="qk">
+        <form id="f-qk">
+          <input
+            id="q-in"
+            autocomplete="off"
+            enterkeyhint="done"
+            placeholder="Schnell eintragen: Termin, Aufgabe, Kontakt, Kosten …"
+            aria-label="Schnell eintragen"
+          /><button class="go">Eintragen</button>
+        </form>
+        <p id="q-h"></p>
+      </div>
       <div class="cf">
         <button class="flat small" id="c-log">Verlauf</button><button class="flat small" id="c-del" style="color: var(--red)">Löschen</button>
       </div>
+      <div id="cpop" hidden></div>
     </dialog>
     <dialog id="town" aria-labelledby="w-h">
       <div class="dh">
@@ -399,6 +399,7 @@
     <script src="js/store.js"></script>
     <script src="js/server.js"></script>
     <script src="js/app.js"></script>
+    <script src="js/overview.js"></script>
     <script src="js/mail.js"></script>
     <script src="js/start.js"></script>
   </body>
