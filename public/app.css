@@ -207,7 +207,7 @@ svg {
 #board {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: 310px;
+  grid-auto-columns: 465px;
   gap: 14px;
   padding: 16px;
   overflow-x: auto;
@@ -2490,4 +2490,136 @@ select {
 }
 #l-shows .kc {
   margin: 0;
+}
+
+#login #li-named:not([hidden]) {
+  display: grid;
+}
+#user {
+  width: min(620px, calc(100vw - 24px));
+}
+#newpw {
+  width: min(420px, calc(100vw - 24px));
+  margin: auto;
+}
+#newpw::backdrop {
+  background: var(--bg);
+}
+#newpw form {
+  display: grid;
+  gap: 14px;
+  padding: 28px;
+}
+#newpw p {
+  margin: 0;
+}
+#np-err:empty {
+  display: none;
+}
+form.vs {
+  display: grid;
+  gap: 12px;
+}
+.usp {
+  border-top: 1px solid var(--line);
+  margin-top: 18px !important;
+  padding-top: 18px;
+}
+.pwr {
+  display: flex;
+  gap: 8px;
+}
+label .pwr {
+  margin-top: 4px;
+}
+.pwr input {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 16px;
+}
+.usp .mit input {
+  width: 22px;
+  min-height: 22px;
+  margin: 0;
+  accent-color: var(--acc);
+}
+.one {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  background: var(--bg);
+  border: 1px solid var(--acc);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.one span {
+  flex-basis: 100%;
+  font-size: 14px;
+  color: var(--dim);
+}
+.one code {
+  font:
+    600 20px ui-monospace,
+    monospace;
+  letter-spacing: 0.04em;
+  user-select: all;
+  flex: 1;
+}
+.ul .main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 12px;
+  width: 100%;
+  text-align: left;
+  padding: 9px 11px;
+}
+.ul .main:hover {
+  background: var(--s2);
+}
+.ul .av {
+  grid-row: 1 / 3;
+  margin: 0;
+}
+.ul b {
+  font-weight: 600;
+  display: block;
+}
+.ul small {
+  color: var(--dim);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.ul .kc {
+  margin: 0;
+  justify-content: flex-end;
+}
+.ul .ll {
+  grid-column: 2 / 4;
+}
+@media (max-width: 640px) {
+  .ul .main {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .ul .kc {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+  .ul .kc:empty {
+    display: none;
+  }
+  .ul .ll {
+    grid-column: 2;
+  }
+  .ul .av {
+    grid-row: 1 / 4;
+  }
+}
+@media (max-width: 640px) {
+  #user {
+    width: 100vw;
+    max-width: 100vw;
+  }
 }

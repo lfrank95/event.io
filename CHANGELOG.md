@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.2] - 2026-12-29
+
+- **Proper user management**: click a user to edit first name, last name, user name, e-mail and role, block the account, set a password or reset it to a one-time password that has to be replaced at the next sign-in. The list shows who signed in when.
+- Sign in with user name or e-mail address. Everyone can edit their own name and e-mail.
+- Board columns are 50% wider.
+
 ## [0.2.1] - 2026-12-29
 
 - **Company or authority** for contacts, recognised while typing, with suggestions and sent to the phone.

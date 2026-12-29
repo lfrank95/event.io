@@ -54,19 +54,20 @@ function require_login(): void
     session_write_close();
 }
 
-// false = Benutzer gibt es nicht mehr oder das Passwort wurde seit der Anmeldung geaendert
+// false = Benutzer gibt es nicht mehr, ist gesperrt oder das Passwort wurde seit der Anmeldung geaendert
 function refresh_session_user(): bool
 {
-    $st = db()->prepare('SELECT username, role, full_name, password_hash FROM users WHERE id = ?');
+    $st = db()->prepare('SELECT username, role, full_name, password_hash, blocked, must_change FROM users WHERE id = ?');
     $st->execute([$_SESSION['user_id']]);
     $u = $st->fetch();
-    if (!$u) return false;
+    if (!$u || $u['blocked']) return false;
     $mark = substr(hash('sha256', $u['password_hash']), 0, 16);
     if (isset($_SESSION['pw_mark']) && $_SESSION['pw_mark'] !== $mark) return false;
     $_SESSION['pw_mark'] = $mark;
     $_SESSION['username'] = $u['username'];
     $_SESSION['role'] = $u['role'] ?: 'user';
     $_SESSION['full_name'] = $u['full_name'];
+    $_SESSION['must_change'] = (bool)$u['must_change'];
     return true;
 }
 
@@ -83,15 +84,20 @@ function require_admin(): void
 function do_login(string $username, string $password, bool $rememberMe = false): bool
 {
     kanban_session_start();
-    $stmt = db()->prepare('SELECT id, password_hash, role, full_name FROM users WHERE username = ?');
-    $stmt->execute([$username]);
+    // Anmelden geht mit dem Benutzernamen oder der E-Mail-Adresse (beides ist eindeutig, siehe user_save)
+    $stmt = db()->prepare("SELECT id, username, password_hash, role, full_name, blocked, must_change FROM users WHERE username = ? OR (email <> '' AND email = ?)");
+    $stmt->execute([$username, $username]);
     $row = $stmt->fetch();
     if (!$row || !password_verify($password, $row['password_hash'])) {
         return false;
     }
+    if ($row['blocked']) json_error('Dieser Zugang ist gesperrt. Bitte wende dich an einen Admin.', 403);
     session_regenerate_id(true);
     $_SESSION['user_id'] = $row['id'];
-    $_SESSION['username'] = $username;
+    $_SESSION['pw_mark'] = substr(hash('sha256', $row['password_hash']), 0, 16);
+    $_SESSION['must_change'] = (bool)$row['must_change'];
+    $_SESSION['username'] = $row['username'];
+    db()->prepare('UPDATE users SET last_login = NOW() WHERE id = ?')->execute([$row['id']]);
     $_SESSION['role'] = $row['role'] ?: 'user';
     $_SESSION['full_name'] = $row['full_name'];
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
@@ -99,6 +105,13 @@ function do_login(string $username, string $password, bool $rememberMe = false):
         create_remember_token((int)$row['id']);
     }
     return true;
+}
+
+// Was der Browser ueber den angemeldeten Benutzer wissen muss
+function session_info(): array
+{
+    $st = db()->prepare('SELECT first_name, last_name, email, must_change FROM users WHERE id = ?'); $st->execute([$_SESSION['user_id']]); $u = $st->fetch();
+    return ['username' => $_SESSION['username'], 'role' => $_SESSION['role'], 'fullName' => $_SESSION['full_name'], 'first' => $u['first_name'], 'last' => $u['last_name'], 'email' => $u['email'], 'mustChange' => (bool)$u['must_change'], 'csrf' => $_SESSION['csrf_token']];
 }
 
 function no_users_yet(): bool { return !db()->query('SELECT 1 FROM users LIMIT 1')->fetchColumn(); }
@@ -194,10 +207,11 @@ function try_remember_login(): void
     }
 
     // Gueltig - einloggen UND das Cookie sofort rotieren (neuer Validator, alter verfaellt).
-    $userStmt = db()->prepare('SELECT id, username, role, full_name FROM users WHERE id = ?');
+    $userStmt = db()->prepare('SELECT id, username, role, full_name FROM users WHERE id = ? AND blocked = 0');
     $userStmt->execute([$row['user_id']]);
     $user = $userStmt->fetch();
     if (!$user) return;
+    db()->prepare('UPDATE users SET last_login = NOW() WHERE id = ?')->execute([$user['id']]);
 
     session_regenerate_id(true);
     $_SESSION['user_id'] = $user['id'];

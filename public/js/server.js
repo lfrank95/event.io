@@ -16,13 +16,14 @@ function askLogin(setup) {
   $('li-go').textContent = setup ? 'Zugang anlegen' : 'Anmelden';
   $('li-keep').hidden = !!setup;
   $('li-named').hidden = !setup;
+  $('li-ul').firstChild.data = setup ? 'Benutzername' : 'Benutzername oder E-Mail';
   $('li-err').textContent = '';
   $('li-pass').autocomplete = setup ? 'new-password' : 'current-password';
   if (again) $('li-user').value = me.username;
   d.classList.toggle('over', again);
   d.oncancel = e => e.preventDefault();
   d.showModal();
-  $(again ? 'li-pass' : setup ? 'li-name' : 'li-user').focus();
+  $(again ? 'li-pass' : setup ? 'li-first' : 'li-user').focus();
   return (loginWait = new Promise(done => {
     $('f-login').onsubmit = async e => {
       e.preventDefault();
@@ -35,7 +36,9 @@ function askLogin(setup) {
           body: JSON.stringify({
             username: $('li-user').value.trim(),
             password: $('li-pass').value,
-            fullName: $('li-name').value.trim(),
+            first: $('li-first').value.trim(),
+            last: $('li-last').value.trim(),
+            email: $('li-email').value.trim(),
             rememberMe: $('li-rem').checked,
           }),
         });
@@ -50,6 +53,7 @@ function askLogin(setup) {
         $('li-pass').value = '';
         loginWait = null;
         d.close();
+        if (me.mustChange) await newPassword();
         done();
       } catch {
         $('li-err').textContent = 'Keine Verbindung zum Server.';
@@ -60,6 +64,31 @@ function askLogin(setup) {
   }));
 }
 
+// Nach dem Zuruecksetzen durch einen Admin: eigenes Passwort festlegen, vorher geht nichts
+let pwWait = null;
+function newPassword() {
+  if (pwWait) return pwWait;
+  const d = $('newpw');
+  $('np-err').textContent = $('np-1').value = $('np-2').value = '';
+  d.oncancel = e => e.preventDefault();
+  d.showModal();
+  $('np-1').focus();
+  return (pwWait = new Promise(done => {
+    $('f-newpw').onsubmit = async e => {
+      e.preventDefault();
+      if ($('np-1').value !== $('np-2').value) return void ($('np-err').textContent = 'Die beiden Passwörter sind nicht gleich.');
+      try {
+        await api('password', { new: $('np-1').value });
+        me.mustChange = false;
+        pwWait = null;
+        d.close();
+        done();
+      } catch (x) {
+        $('np-err').textContent = x.message;
+      }
+    };
+  }));
+}
 function drawMe() {
   $('b-me').textContent = (me.fullName || me.username)[0].toUpperCase();
   $('b-me').title = me.fullName || me.username;
@@ -155,9 +184,9 @@ const SERVER_SETS = {
   users: ['Benutzer', 'Zugänge und Rollen', () => `<div id="ul"><p class="dim">Lädt …</p></div>`, true, () => loadUsers()],
   me: [
     'Mein Zugang',
-    'Name, Passwort, Abmelden',
+    'Name, E-Mail, Passwort',
     () =>
-      `<p class="dim">Angemeldet mit dem Benutzernamen <b style="color:var(--ink)">${esc(me.username)}</b>${me.role === 'admin' ? ' (Admin)' : ''}.</p><form class="vs" data-f="name">${inp('me-name', 'Dein Name', me.fullName || me.username, 'autocomplete="name" maxlength="100"')}<p class="dim small" style="margin:0">So sehen dich die anderen, auch im Verlauf.</p><p class="st" id="name-st"></p><div class="act"><button class="go">Name speichern</button></div></form><form class="vs" data-f="pw"><h3 style="margin:18px 0 0">Passwort</h3><div class="g">${inp('pw-old', 'Bisheriges Passwort', '', 'type="password" autocomplete="current-password"')}${inp('pw-new', 'Neues Passwort', '', 'type="password" autocomplete="new-password" minlength="8"')}</div><p class="st" id="pw-st"></p><div class="act"><button type="button" data-act="logout" style="margin-right:auto">Abmelden</button><button class="go">Passwort ändern</button></div></form>`,
+      `<p class="dim">Dein Benutzername ist <b style="color:var(--ink)">${esc(me.username)}</b>${me.role === 'admin' ? ' (Admin)' : ''}. Anmelden kannst du dich damit oder mit deiner E-Mail.</p><form class="vs" data-f="profile"><div class="g">${inp('me-first', 'Vorname', me.first, 'autocomplete="given-name" maxlength="80"')}${inp('me-last', 'Nachname', me.last, 'autocomplete="family-name" maxlength="80"')}${inp('me-email', 'E-Mail', me.email, 'autocomplete="email" inputmode="email"').replace('<label>', '<label class="w">')}</div><p class="st" id="profile-st"></p><div class="act"><button class="go">Speichern</button></div></form><form class="vs" data-f="pw"><h3 style="margin:18px 0 0">Passwort ändern</h3><div class="g">${inp('pw-old', 'Bisheriges Passwort', '', 'type="password" autocomplete="current-password"')}${inp('pw-new', 'Neues Passwort', '', 'type="password" autocomplete="new-password" minlength="8"')}</div><p class="st" id="pw-st"></p><div class="act"><button type="button" data-act="logout" style="margin-right:auto">Abmelden</button><button class="go">Passwort ändern</button></div></form>`,
   ],
   log: [
     'Änderungsprotokoll',
@@ -225,12 +254,112 @@ async function loadUsers() {
   try {
     USERS = (await call('users_list')).users;
     if (!$('ul')) return;
-    $('ul').innerHTML =
-      `<ul class="rows">${USERS.map(u => `<li class="row ur"><span class="av" style="--c:#5a6475">${esc((u.full_name || u.username)[0].toUpperCase())}</span><span class="main">${esc(u.full_name || u.username)} <span class="dim small">${esc(u.username)}</span><span class="kc">${bdg(u.role === 'admin' ? 'Admin' : 'Bearbeiten', u.role === 'admin' ? 'zu' : '')}</span></span>${u.username === me.username ? '<span class="dim small" style="padding-right:12px">das bist du</span>' : `<button class="flat small" data-act="role:${u.id}">${u.role === 'admin' ? 'Admin entziehen' : 'Zum Admin machen'}</button><button class="flat small" data-act="uname:${u.id}">Name ändern</button><button class="flat small" data-act="upw:${u.id}">Passwort setzen</button><button class="flat small" data-act="udel:${u.id}" style="color:var(--red)">Entfernen</button>`}</li>`).join('')}</ul>
-      <form class="vs" data-f="user" style="margin-top:18px"><h3 style="margin:0">Neuer Benutzer</h3><div class="g">${inp('u-full', 'Name', '', 'placeholder="Stefanie"')}${inp('u-name', 'Benutzername zum Anmelden', '', 'autocapitalize="none"')}${inp('u-pass', 'Passwort (mindestens 8 Zeichen)', '', 'type="password" autocomplete="new-password"')}<label>Darf<select id="u-role"><option value="user">Bearbeiten</option><option value="admin">Alles (Admin)</option></select></label></div><p class="st" id="user-st"></p><div class="act"><button type="button" data-act="kick" style="margin-right:auto">Alle Geräte abmelden</button><button class="go">Anlegen</button></div></form>`;
+    $('ul').innerHTML = `<p class="dim">Zum Bearbeiten anklicken.</p><ul class="rows ul">${USERS.map(
+      u =>
+        `<li><button class="flat main" data-act="user:${u.id}"><span class="av" style="--c:${u.blocked ? '#5a6475' : u.role === 'admin' ? '#9a6c0e' : '#4a6fc2'}">${initials(cap(u.name))}</span><span><b>${esc(u.name)}</b><small>${esc([u.username, u.email].filter(Boolean).join(' · '))}</small></span><span class="kc">${u.username === me.username ? bdg('das bist du') : ''}${u.role === 'admin' ? bdg('Admin', 'zu') : ''}${u.blocked ? bdg('gesperrt', 'no2') : ''}${u.mustChange ? bdg('Passwort offen', 'dep') : ''}</span><small class="ll">${u.login ? 'zuletzt da: ' + age(u.login * 1000) : 'noch nie angemeldet'}</small></button></li>`,
+    ).join(
+      '',
+    )}</ul><div class="act" style="margin-top:14px"><button data-act="kick" style="margin-right:auto">Alle Geräte abmelden</button><button class="go" data-act="user:0">+ Benutzer</button></div>`;
   } catch (e) {
     if ($('ul')) $('ul').textContent = e.message;
   }
+}
+// Ein Benutzer im eigenen Fenster: Angaben, Rechte, Passwort
+function openUser(u) {
+  const own = u?.username === me.username,
+    d = $('user');
+  $('us-h').textContent = u ? u.name : 'Neuer Benutzer';
+  $('us-b').innerHTML =
+    `<form id="f-user" class="vs" autocomplete="off"><div class="g">${inp('us-first', 'Vorname', u?.first, 'maxlength="80"')}${inp('us-last', 'Nachname', u?.last, 'maxlength="80"')}${inp('us-name', 'Benutzername', u?.username, 'autocapitalize="none" maxlength="50" required')}${inp('us-email', 'E-Mail', u?.email, 'inputmode="email"')}${
+      u
+        ? ''
+        : `<label>Passwort<span class="pwr"><input id="us-pass" autocomplete="off" placeholder="mindestens 8 Zeichen"><button type="button" id="us-gen">Erzeugen</button></span></label>`
+    }<label>Darf<select id="us-role" ${own ? 'disabled' : ''}><option value="user">Alles bearbeiten</option><option value="admin" ${u?.role === 'admin' ? 'selected' : ''}>Admin: auch Benutzer und Zugangsdaten</option></select></label></div>${
+      u
+        ? own
+          ? ''
+          : `<label class="tgl"><span><b>Zugang gesperrt</b><small>Kann sich nicht anmelden, bleibt aber im Verlauf mit Namen stehen</small></span><input type="checkbox" role="switch" id="us-block" ${u.blocked ? 'checked' : ''}></label>`
+        : `<label class="tgl"><span><b>Eigenes Passwort festlegen lassen</b><small>Wird beim ersten Anmelden gefragt</small></span><input type="checkbox" role="switch" id="us-must" checked></label>`
+    }<p class="st" id="us-st"></p><div class="act">${u && !own ? '<button type="button" class="flat" id="us-del" style="color:var(--red);margin-right:auto">Benutzer entfernen</button>' : ''}<button class="go">${u ? 'Speichern' : 'Anlegen'}</button></div></form>${
+      !u
+        ? ''
+        : own
+          ? '<p class="dim small usp">Dein eigenes Passwort änderst du unter „Mein Zugang“.</p>'
+          : `<form id="f-upw" class="vs usp" autocomplete="off"><h3 style="margin:0">Passwort</h3><p class="dim small" style="margin:0">Beides meldet ${esc(u.first || u.name)} auf allen Geräten ab.</p><div class="pwr"><input id="us-new" type="password" autocomplete="new-password" placeholder="Neues Passwort" aria-label="Neues Passwort"><button>Ändern</button></div><label class="mit"><input type="checkbox" id="us-must2">Muss danach ein eigenes festlegen</label><button type="button" id="us-reset" style="justify-self:start">Zurücksetzen und Einmal-Passwort anzeigen</button><div id="us-one"></div></form>`
+    }${u ? `<p class="dim small" style="margin:16px 0 0">Angelegt am ${clock(u.created)}. ${u.login ? 'Zuletzt angemeldet am ' + clock(u.login) + '.' : 'Noch nie angemeldet.'}</p>` : ''}`;
+  const one = (box, pw) => {
+    box.innerHTML = `<div class="one"><span>Einmal-Passwort, wird nur jetzt angezeigt:</span><code>${esc(pw)}</code><button type="button">Kopieren</button></div>`;
+    box.querySelector('button').onclick = () => copy(pw);
+  };
+  const run = async (f, st = 'us-st') => {
+    try {
+      await f();
+    } catch (e) {
+      status(st, false, e.message);
+    }
+  };
+  if (!u)
+    $('us-gen').onclick = () => {
+      const a = 'abcdefghjkmnpqrstuvwxyz23456789',
+        r = crypto.getRandomValues(new Uint32Array(12));
+      $('us-pass').value = [...r].map((x, i) => (i && i % 4 === 0 ? '-' : '') + a[x % a.length]).join('');
+    };
+  $('f-user').onsubmit = e => {
+    e.preventDefault();
+    e.stopPropagation();
+    run(async () => {
+      const pw = $('us-pass')?.value || '';
+      await call('users_save', {
+        id: u?.id || 0,
+        first: $('us-first').value,
+        last: $('us-last').value,
+        username: $('us-name').value,
+        email: $('us-email').value,
+        role: $('us-role').value,
+        blocked: !!$('us-block')?.checked,
+        password: pw,
+        mustChange: !!$('us-must')?.checked,
+      });
+      if (own) {
+        me = { ...me, ...(await (await fetch('me.php', { cache: 'no-store' })).json()) };
+        drawMe();
+      }
+      await loadUsers();
+      d.close();
+      toast(u ? 'Gespeichert' : 'Benutzer angelegt');
+    });
+  };
+  if ($('f-upw')) {
+    $('f-upw').onsubmit = e => {
+      e.preventDefault();
+      e.stopPropagation();
+      run(async () => {
+        if (!$('us-new').value) return $('us-new').focus();
+        await call('users_password', { id: u.id, password: $('us-new').value, mustChange: $('us-must2').checked });
+        $('us-new').value = '';
+        toast('Passwort geändert');
+        loadUsers();
+      });
+    };
+    $('us-reset').onclick = e => {
+      if (sure(e.currentTarget, 'Wirklich zurücksetzen?'))
+        run(async () => {
+          one($('us-one'), (await call('users_password', { id: u.id })).password);
+          loadUsers();
+        });
+    };
+    $('us-del').onclick = e => {
+      if (sure(e.currentTarget, 'Wirklich entfernen?'))
+        run(async () => {
+          await call('users_delete', { id: u.id });
+          await loadUsers();
+          d.close();
+          toast(`${u.name} entfernt`);
+        });
+    };
+  }
+  d.showModal();
+  $('us-first').focus();
 }
 function serverSubmit(f) {
   const k = f.dataset.f;
@@ -254,15 +383,13 @@ function serverSubmit(f) {
       } catch (e) {
         status('tpl-st', false, e.message);
       }
-    } else if (k === 'name') {
+    } else if (k === 'profile') {
       try {
-        const fullName = $('me-name').value.trim();
-        await call('users_set_fullname', { fullName });
-        me.fullName = fullName;
+        me = await call('profile', { first: $('me-first').value, last: $('me-last').value, email: $('me-email').value });
         drawMe();
-        status('name-st', true, 'Gespeichert.');
+        status('profile-st', true, 'Gespeichert.');
       } catch (e) {
-        status('name-st', false, e.message);
+        status('profile-st', false, e.message);
       }
     } else if (k === 'pw') {
       try {
@@ -271,19 +398,6 @@ function serverSubmit(f) {
         status('pw-st', true, 'Geändert. Andere Geräte müssen sich neu anmelden.');
       } catch (e) {
         status('pw-st', false, e.message);
-      }
-    } else if (k === 'user') {
-      try {
-        await call('users_create', {
-          username: $('u-name').value.trim(),
-          password: $('u-pass').value,
-          fullName: $('u-full').value.trim(),
-          role: $('u-role').value,
-        });
-        await loadUsers();
-        toast('Benutzer angelegt');
-      } catch (e) {
-        status('user-st', false, e.message);
       }
     }
   })();
@@ -319,42 +433,11 @@ async function serverAct(b) {
       await call('logout', {});
       ready = false;
       location.reload();
-    } else if (a === 'role') {
-      await call('users_set_role', { id: u.id, role: u.role === 'admin' ? 'user' : 'admin' });
-      loadUsers();
-    } else if (a === 'udel') {
-      if (!sure(b, 'Wirklich entfernen?')) return;
-      await call('users_delete', { id: u.id });
-      loadUsers();
-    } else if (a === 'kick') {
+    } else if (a === 'user') openUser(u);
+    else if (a === 'kick') {
       if (!sure(b, 'Wirklich alle abmelden?')) return;
       await call('invalidate_all_remember_tokens', {});
       toast('Alle Geräte müssen sich beim nächsten Mal neu anmelden');
-    } else if (a === 'upw' || a === 'uname') {
-      const li = b.closest('li'),
-        was = li.querySelector('form'),
-        pw = a === 'upw';
-      was?.remove();
-      if (was?.dataset.a === a) return;
-      li.insertAdjacentHTML(
-        'beforeend',
-        `<form class="add" data-a="${a}" style="width:100%;padding:0 10px 10px"><input ${pw ? `type="password" autocomplete="new-password" minlength="8" placeholder="Neues Passwort für ${esc(u.full_name || u.username)}" aria-label="Neues Passwort"` : `value="${esc(u.full_name || '')}" maxlength="100" aria-label="Name"`}><button class="go">${pw ? 'Setzen' : 'Speichern'}</button></form>`,
-      );
-      const f = li.querySelector('form');
-      f.querySelector('input').focus();
-      f.onsubmit = async e => {
-        e.preventDefault();
-        e.stopPropagation();
-        try {
-          const v = f.querySelector('input').value;
-          await call(pw ? 'users_set_password' : 'users_set_fullname', { id: u.id, ...(pw ? { password: v } : { fullName: v }) });
-          f.remove();
-          if (pw) toast('Passwort gesetzt');
-          else loadUsers();
-        } catch (x) {
-          toast(x.message);
-        }
-      };
     }
   } catch (e) {
     toast(e.message);

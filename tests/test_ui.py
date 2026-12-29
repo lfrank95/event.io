@@ -142,14 +142,33 @@ def einstellungen():
         a.p.locator('#sn button', has_text='CalDAV').click(); a.p.fill('#caldav-url', DAV + 'cal/'); a.p.fill('#caldav-username', 'u'); a.p.fill('#caldav-password', 'x'); a.p.click('[data-act="test:caldav"]'); check('Verbindungstest', until(lambda: a.ev("$('caldav-st').classList.contains('ok')")), a.t('#caldav-st'))
         a.p.click('label:has(#caldav-auto)'); a.p.locator('[data-f=caldav] .go').click(); check('Zugang gespeichert', a.sees('#caldav-st', 'Gespeichert') or a.sees('#caldav-st', 'Server'), a.t('#caldav-st')); api_.add('event', p=d, title='Handytermin', date='2027-03-03', **{'from': '10:00'}); check('Termin landet beim Handy-Kalender', until(lambda: any('Handytermin' in x for x in dav_files().values()), 20)); check('Status zeigt den Abgleich', a.sees('#caldav-st', 'auf dem Server', 15), a.t('#caldav-st'))
         a.p.reload(); a.p.wait_for_function('ready'); a.k.press('e'); a.p.locator('#sn button', has_text='CalDAV').click(); check('Nach dem Neuladen noch da', a.p.input_value('#caldav-url') == DAV + 'cal/' and a.p.is_checked('#caldav-auto') and 'Benutzername' in a.t('#sp'))
-        a.p.locator('#sn button', has_text='Zugänge').click(); a.p.wait_for_selector('#u-name'); a.p.fill('#u-full', 'Clara'); a.p.fill('#u-name', 'clara'); a.p.fill('#u-pass', 'passwort1'); a.p.locator('[data-f=user] .go').click(); check('Benutzer angelegt', a.sees('#ul', 'clara'), a.t('#ul')); x = Client('clara'); check('und kann sich anmelden', x.state()['rev'] > 0)
-        a.p.locator('.ur', has_text='clara').locator('[data-act^=uname]').click(); a.p.locator('.ur form input').fill('Clara Neu'); a.p.locator('.ur form .go').click(); check('Admin ändert Namen', a.sees('#ul', 'Clara Neu'))
-        b.p.click('#b-me'); b.p.fill('#me-name', 'Ben Beispiel'); b.p.press('#me-name', 'Enter'); check('Eigener Name änderbar', b.sees('#name-st', 'Gespeichert') and Client('ben').s.get(BASE + 'me.php').json()['fullName'] == 'Ben Beispiel'); check('Fremder Name nur als Admin', Client('ben').post('users_set_fullname', {'id': 1, 'fullName': 'X'})[0] == 403)
-        b.p.reload(); b.p.wait_for_function('ready&&ws'); b.open(d); a.p.wait_for_timeout(500); check('Andere sehen den vollen Namen', a.ev("[...VIEWERS.values()].some(v=>v.name==='Ben Beispiel')")); b.close()
-        a.p.locator('.ur', has_text='clara').locator('[data-act^=udel]').click(); a.p.locator('.ur', has_text='clara').locator('[data-act^=udel]').click(); check('Entfernen nach zweitem Klick', until(lambda: 'clara' not in a.t('#ul')))
         a.p.locator('#sn button', has_text='protokoll').click(); check('Protokoll', a.sees('#jl', 'Anna')); a.p.fill('#j-find', 'Einstellungsplatz'); check('Protokoll durchsuchen', until(lambda: a.p.locator('#jl li').count() > 0 and all('Einstellungsplatz' in x for x in a.p.locator('#jl li').all_inner_texts())), a.t('#jl')[:200])
         a.p.locator('#sn button', has_text='Vorschläge').first.click(); a.p.fill('#t-new', 'Hüpfburg'); a.p.press('#t-new', 'Enter'); check('Neuer Vorschlag', until(lambda: any(t['t'] == 'Hüpfburg' for t in api_.state()['term'])) and b.ev("S.terms.some(t=>t.t==='Hüpfburg')"))
         check('Alles abgeglichen', a.saved())
+
+def benutzer():
+    "Benutzerverwaltung"
+    def login(u, p): r = requests.Session(); r.trust_env = False; x = r.post(BASE + 'login.php', json=dict(username=u, password=p)); return x.status_code, x.json()
+    row = lambda pg, t: pg.p.locator('#ul li', has_text=t).locator('.main')
+    d = api_.place('Benutzerplatz', 'Jena')
+    with page() as a, page('ben') as b:
+        a.k.press('e'); a.p.locator('#sn button', has_text='Zugänge').click(); a.p.locator('[data-act="user:0"]').click()
+        a.p.fill('#us-first', 'Clara'); a.p.fill('#us-last', 'von der Heide'); a.p.fill('#us-name', 'clara'); a.p.fill('#us-email', 'Clara@Example.org'); a.p.click('#us-gen'); pw = a.p.input_value('#us-pass'); a.p.locator('#f-user .go').click()
+        check('Angelegt', a.sees('#ul', 'Clara von der Heide') and 'clara@example.org' in a.t('#ul') and 'noch nie angemeldet' in a.t('#ul'), a.t('#ul')); check('Erzeugtes Passwort', len(pw) == 14, pw)
+        c, j = login('clara@example.org', pw); check('Anmelden mit E-Mail, eigenes Passwort verlangt', c == 200 and j['mustChange'] and j['username'] == 'clara', j)
+        with page(login=False) as x:
+            x.p.fill('#li-user', 'clara'); x.p.fill('#li-pass', pw); x.p.click('#li-go'); x.p.wait_for_selector('#newpw[open]'); check('Vorher sieht sie nichts', not x.ev('ready')); x.p.fill('#np-1', 'meineigenes1'); x.p.fill('#np-2', 'anders'); x.p.press('#np-2', 'Enter'); check('Ungleich wird gemeldet', x.sees('#np-err', 'nicht gleich')); x.p.fill('#np-2', 'meineigenes1'); x.p.press('#np-2', 'Enter'); check('Danach im Board', until(lambda: x.ev('ready')))
+            check('Neues Passwort gilt, altes nicht', login('clara', 'meineigenes1')[1].get('mustChange') is False and login('clara', pw)[0] == 401)
+            row(a, 'Clara').click(); a.p.fill('#us-name', 'clara.h'); a.p.fill('#us-email', 'ben'); a.p.locator('#f-user .go').click(); check('Falsche E-Mail abgelehnt', a.sees('#us-st', 'stimmt so nicht')); a.p.fill('#us-email', ''); a.p.fill('#us-name', 'ben'); a.p.locator('#f-user .go').click(); check('Doppelter Benutzername abgelehnt', a.sees('#us-st', 'gibt es schon'), a.t('#us-st')); a.p.fill('#us-name', 'clara.h'); a.p.fill('#us-last', 'Neu'); a.p.locator('#f-user .go').click(); check('Umbenannt', a.sees('#ul', 'Clara Neu') and 'clara.h' in a.t('#ul')); check('Sie bleibt dabei angemeldet', x.ev("call('rev').then(()=>true)"))
+            row(a, 'Clara').click(); a.p.click('label:has(#us-block)'); a.p.locator('#f-user .go').click(); check('Gesperrt', a.sees('#ul', 'gesperrt')); check('Sofort draußen', x.ev("api('rev').then(()=>0,e=>e.status)") == 401); c, j = login('clara.h', 'meineigenes1'); check('Anmelden abgelehnt mit Hinweis', c == 403 and 'gesperrt' in j['error'], j)
+        row(a, 'Clara').click(); a.p.click('label:has(#us-block)'); a.p.locator('#f-user .go').click(); until(lambda: 'gesperrt' not in a.t('#ul')); row(a, 'Clara').click(); a.p.click('#us-reset'); a.p.click('#us-reset'); a.p.wait_for_selector('.one code'); pw = a.t('.one code'); check('Einmal-Passwort', login('clara.h', pw)[1].get('mustChange') is True, pw)
+        a.p.fill('#us-new', 'festgelegt1'); a.p.locator('#f-upw button', has_text='Ändern').click(); check('Passwort direkt gesetzt', until(lambda: login('clara.h', 'festgelegt1')[1].get('mustChange') is False))
+        a.p.click('#us-del'); a.p.click('#us-del'); check('Entfernt', until(lambda: 'Clara' not in a.t('#ul')))
+        row(a, 'das bist du').click(); check('Sich selbst nicht sperren oder entfernen', a.p.locator('#us-block, #us-del, #f-upw').count() == 0 and a.p.locator('#us-role').is_disabled()); a.k.press('Escape')
+        b.p.click('#b-me'); b.p.fill('#me-first', 'Ben'); b.p.fill('#me-last', 'Beispiel'); b.p.fill('#me-email', 'ben@example.org'); b.p.press('#me-email', 'Enter'); check('Eigene Angaben ändern', b.sees('#profile-st', 'Gespeichert') and login('ben@example.org', 'passwort1')[1]['fullName'] == 'Ben Beispiel')
+        z = Client('ben'); check('Verwaltung nur für Admins', [z.post(x, {'id': 1})[0] for x in ('users_save', 'users_password', 'users_delete')] == [403] * 3 and z.get('users_list')[0] == 403); z.post('profile', dict(first='Ben', last='Beispiel', role='admin', username='chef')); check('Rolle nicht über das eigene Profil änderbar', z.s.get(BASE + 'me.php').json()['role'] == 'user')
+        b.p.reload(); b.p.wait_for_function('ready&&ws'); b.open(d); a.p.wait_for_timeout(500); check('Andere sehen den vollen Namen', a.ev("[...VIEWERS.values()].some(v=>v.name==='Ben Beispiel')")); check('Im Protokoll, ohne Passwort', pw not in sql('select group_concat(text) from journal') and 'zurückgesetzt' in sql('select group_concat(text) from journal'))
+    sql("update users set first_name='Ben', last_name='', full_name='Ben', email='' where username='ben'")
 
 def vorstellungen():
     "Vorstellungen je Platz und Firma/Behörde bei Kontakten"
@@ -192,11 +211,11 @@ def erster_start():
     "Allererster Start ohne Benutzer (läuft zuletzt)"
     sql('DELETE FROM users')
     with page(login=False) as a:
-        a.p.wait_for_selector('#login[open]'); check('Begrüßung', a.sees('#li-h', 'Willkommen')); a.p.fill('#li-name', 'Lena Chefin'); a.p.fill('#li-user', 'chef'); a.p.fill('#li-pass', 'langgenug1'); a.p.click('#li-go'); check('Drin', until(lambda: a.ev('ready')), a.t('#li-err')); check('Als Admin mit vollem Namen', a.ev("me&&me.role+me.fullName") == 'adminLena Chefin')
+        a.p.wait_for_selector('#login[open]'); check('Begrüßung', a.sees('#li-h', 'Willkommen')); a.p.fill('#li-first', 'Lena'); a.p.fill('#li-last', 'Chefin'); a.p.fill('#li-user', 'chef'); a.p.fill('#li-pass', 'langgenug1'); a.p.click('#li-go'); check('Drin', until(lambda: a.ev('ready')), a.t('#li-err')); check('Als Admin mit vollem Namen', a.ev("me&&me.role+me.fullName") == 'adminLena Chefin')
 
 def skriptfehler():
     "Keine JavaScript-Fehler in allen Durchläufen"
     check('Keine Fehler', not errors, errors[:5]); php = [l for l in (open(f'{DIR}/php-error.log').read().splitlines() if os.path.exists(f'{DIR}/php-error.log') else [])]; check('Keine PHP-Fehler', not php, php[:5])
 
 worker_start()
-run([anmelden, anlegen, bearbeiten, verschieben, zu_zweit, funkloch, dateien, einstellungen, vorstellungen, serienmail, handy, erster_start, skriptfehler])
+run([anmelden, anlegen, bearbeiten, verschieben, zu_zweit, funkloch, dateien, einstellungen, benutzer, vorstellungen, serienmail, handy, erster_start, skriptfehler])

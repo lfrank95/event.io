@@ -25,8 +25,10 @@ $('b-me').onclick = () => {
     try {
       const r = await fetch('me.php', { cache: 'no-store' }),
         j = await r.json();
-      if (r.ok) me = j;
-      else await askLogin(j.setup);
+      if (r.ok) {
+        me = j;
+        if (me.mustChange) await newPassword();
+      } else await askLogin(j.setup);
       await load();
       break;
     } catch (e) {

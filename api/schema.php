@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 // Automatische Datenbank-Anpassungen. Laeuft bei jedem Verbindungsaufbau (eine kleine Abfrage) und hebt aeltere
 // Datenbanken selbststaendig auf den aktuellen Stand - keine Handarbeit noetig. Alle Schritte sind wiederholbar.
-const SCHEMA_VERSION = 31;
+const SCHEMA_VERSION = 32;
 require_once __DIR__ . '/defaults.php';
 
 function ensure_schema(PDO $pdo): void
@@ -19,8 +19,9 @@ function ensure_schema(PDO $pdo): void
         if ($v < 29) schema_29($pdo);
         if ($v < 30) schema_30_tables($pdo);
         schema_31_tables($pdo);
+        schema_32_tables($pdo);
         $pdo->beginTransaction();
-        try { if ($v < 30) schema_30_data($pdo); schema_31_data($pdo); $pdo->exec('DELETE FROM schema_version'); $pdo->exec('INSERT INTO schema_version (version) VALUES (' . SCHEMA_VERSION . ')'); $pdo->commit(); }
+        try { if ($v < 30) schema_30_data($pdo); if ($v < 31) schema_31_data($pdo); schema_32_data($pdo); $pdo->exec('DELETE FROM schema_version'); $pdo->exec('INSERT INTO schema_version (version) VALUES (' . SCHEMA_VERSION . ')'); $pdo->commit(); }
         catch (Throwable $e) { if ($pdo->inTransaction()) $pdo->rollBack(); throw $e; }
     } finally { $pdo->query("SELECT RELEASE_LOCK('kanban_schema')")->fetchColumn(); }
 }
@@ -185,5 +186,19 @@ function schema_31_data(PDO $pdo): void
         if (!preg_match('/^(?:vorstellung(?:en)?|shows?|gastspiel)(?!\p{L})|(?:vorstellung|show)$/iu', trim($e['title']))) continue;
         $ins->execute([$e['place_id'], $e['date'], $e['end_date'], $e['time_from'], $e['time_to'], trim((string)preg_replace('/^(?:vorstellung(?:en)?|shows?|gastspiel)(?!\p{L})[\s,:–-]*/iu', '', trim($e['title'])))]);
         $del->execute([$e['id']]);
+    }
+}
+
+// ---------- 0.2.2: Benutzer mit Vor- und Nachname, E-Mail, Sperre und "neues Passwort beim naechsten Anmelden" ----------
+function schema_32_tables(PDO $pdo): void
+{
+    $pdo->exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS first_name VARCHAR(80) NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS last_name VARCHAR(80) NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS email VARCHAR(190) NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS blocked TINYINT(1) NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS must_change TINYINT(1) NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS last_login DATETIME NULL");
+}
+function schema_32_data(PDO $pdo): void
+{
+    $up = $pdo->prepare('UPDATE users SET first_name = ?, last_name = ? WHERE id = ?');
+    foreach ($pdo->query("SELECT id, full_name FROM users WHERE first_name = '' AND last_name = '' AND full_name <> ''")->fetchAll() as $u) {
+        [$a, $b] = preg_match('/^(.*?)\s+((?:(?:von|van|de|der|den|dem|zu|zum|zur)\s+)*\S+)$/iu', trim($u['full_name']), $m) ? [$m[1], $m[2]] : [trim($u['full_name']), ''];
+        $up->execute([mb_substr($a, 0, 80), mb_substr($b, 0, 80), $u['id']]);
     }
 }

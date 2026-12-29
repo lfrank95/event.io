@@ -20,6 +20,6 @@ require_once '/var/www/html/db.php';
 $pdo = db();
 $hash = password_hash($password, PASSWORD_DEFAULT);
 $stmt = $pdo->prepare('INSERT INTO users (username, full_name, password_hash, role) VALUES (?, ?, ?, ?)
-    ON DUPLICATE KEY UPDATE password_hash = VALUES(password_hash), role = VALUES(role)');
+    ON DUPLICATE KEY UPDATE password_hash = VALUES(password_hash), role = VALUES(role), blocked = 0, must_change = 0');
 $stmt->execute([$username, $username, $hash, $role]);
 echo "Benutzer '$username' ($role) angelegt/aktualisiert.\n";

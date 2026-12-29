@@ -70,6 +70,7 @@ async function call(action, body, o) {
     } catch (e) {
       if (!(e instanceof ApiError) || i > 2) throw e;
       if (e.status === 401) await askLogin();
+      else if (e.status === 403 && e.body.mustChange) await newPassword();
       else if (e.status === 403 && e.body.csrf) me = await (await fetch('me.php', { cache: 'no-store' })).json();
       else throw e;
     }

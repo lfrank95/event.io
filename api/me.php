@@ -15,9 +15,4 @@ if (empty($_SESSION['user_id'])) {
     json_error('Keine aktive Sitzung.', 401, ['setup' => no_users_yet()]);
 }
 
-json_ok([
-    'username' => $_SESSION['username'],
-    'role' => $_SESSION['role'],
-    'fullName' => $_SESSION['full_name'],
-    'csrf' => $_SESSION['csrf_token'],
-]);
+json_ok(session_info());

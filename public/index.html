@@ -355,13 +355,36 @@
       </div>
       <div class="act pad"><span class="hint" id="mm-hint" style="margin: 0 auto 0 0"></span><button class="go" id="mm-go"></button></div>
     </dialog>
+    <dialog id="user" aria-labelledby="us-h">
+      <div class="dh">
+        <h2 id="us-h"></h2>
+        <button class="flat" data-close aria-label="Schließen">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg>
+        </button>
+      </div>
+      <div class="pad" id="us-b"></div>
+    </dialog>
+    <dialog id="newpw" aria-labelledby="np-h">
+      <form id="f-newpw" class="pad">
+        <h2 id="np-h">Eigenes Passwort festlegen</h2>
+        <p class="dim">Dein Passwort wurde von einem Admin vergeben. Wähle jetzt ein eigenes mit mindestens 8 Zeichen.</p>
+        <label>Neues Passwort<input id="np-1" type="password" autocomplete="new-password" minlength="8" required /></label
+        ><label>Nochmal<input id="np-2" type="password" autocomplete="new-password" required /></label>
+        <p class="hint bad" id="np-err" role="alert"></p>
+        <button class="go">Festlegen</button>
+      </form>
+    </dialog>
     <dialog id="login" aria-labelledby="li-h">
       <form id="f-login" class="pad">
         <img src="logo.png" alt="" width="64" height="64" />
         <h2 id="li-h">Anmelden</h2>
         <p class="dim" id="li-sub"></p>
-        <label id="li-named" hidden>Dein Name<input id="li-name" autocomplete="name" placeholder="Vor- und Nachname" /></label
-        ><label>Benutzername<input id="li-user" autocomplete="username" autocapitalize="none" required /></label
+        <div id="li-named" class="g" hidden>
+          <label>Vorname<input id="li-first" autocomplete="given-name" maxlength="80" /></label
+          ><label>Nachname<input id="li-last" autocomplete="family-name" maxlength="80" /></label
+          ><label class="w">E-Mail <span class="small">(freiwillig)</span><input id="li-email" autocomplete="email" inputmode="email" /></label>
+        </div>
+        <label id="li-ul">Benutzername<input id="li-user" autocomplete="username" autocapitalize="none" required /></label
         ><label>Passwort<input id="li-pass" type="password" autocomplete="current-password" required /></label
         ><label class="mit" id="li-keep"><input type="checkbox" id="li-rem" checked />Auf diesem Gerät angemeldet bleiben</label>
         <p class="hint bad" id="li-err" role="alert"></p>

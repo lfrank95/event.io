@@ -32,9 +32,4 @@ if (!do_login($username, $password, $rememberMe)) {
 record_login_attempt($username, $ip, true);
 
 kanban_session_start();
-json_ok([
-    'username' => $_SESSION['username'],
-    'role' => $_SESSION['role'],
-    'fullName' => $_SESSION['full_name'],
-    'csrf' => $_SESSION['csrf_token'],
-]);
+json_ok(session_info());

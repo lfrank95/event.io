@@ -6,12 +6,15 @@ require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/sync_engine.php';
 require_once __DIR__ . '/smtp_mailer.php';
 require_once __DIR__ . '/store.php';
+require_once __DIR__ . '/users.php';
 
 require_login();
 $username = current_username();
 $pdo = db();
 $action = $_GET['action'] ?? '';
 $method = $_SERVER['REQUEST_METHOD'];
+// Vom Admin zurueckgesetzt: erst ein eigenes Passwort festlegen, dann geht alles andere
+if (!empty($_SESSION['must_change']) && !in_array($action, ['password', 'logout'], true)) json_error('Bitte lege zuerst ein eigenes Passwort fest.', 403, ['mustChange' => true]);
 
 try {
     switch ($action) {
@@ -40,80 +43,9 @@ try {
             json_ok(['ok' => true]);
             break;
 
-        case 'users_list':
-            if ($method !== 'GET') json_error('Methode nicht erlaubt.', 405);
-            require_admin();
-            $users = $pdo->query('SELECT id, username, full_name, role FROM users ORDER BY username')->fetchAll();
-            json_ok(['users' => $users]);
-            break;
-
-        case 'users_create':
-            if ($method !== 'POST') json_error('Methode nicht erlaubt.', 405);
-            require_admin();
-            $body = read_json_body();
-            $newUsername = trim($body['username'] ?? '');
-            $newPassword = (string)($body['password'] ?? '');
-            $newFullName = trim($body['fullName'] ?? '') ?: $newUsername;
-            $newRole = ($body['role'] ?? 'user') === 'admin' ? 'admin' : 'user';
-            if ($newUsername === '' || strlen($newPassword) < 8) {
-                json_error('Benutzername erforderlich, Passwort mindestens 8 Zeichen.', 400);
-            }
-            try {
-                $pdo->prepare('INSERT INTO users (username, full_name, password_hash, role) VALUES (?, ?, ?, ?)')
-                    ->execute([$newUsername, $newFullName, password_hash($newPassword, PASSWORD_DEFAULT), $newRole]);
-            } catch (PDOException $e) {
-                json_error('Benutzername bereits vergeben.', 409);
-            }
-            log_user($pdo, "Benutzer „{$newUsername}“ angelegt");
-            json_ok(['status' => 'ok']);
-            break;
-
-        case 'users_delete':
-            if ($method !== 'POST') json_error('Methode nicht erlaubt.', 405);
-            require_admin();
-            $body = read_json_body();
-            $targetId = (int)($body['id'] ?? 0);
-            if ($targetId === (int)$_SESSION['user_id']) json_error('Der eigene Benutzer kann nicht entfernt werden.', 400);
-            $st = $pdo->prepare('SELECT username FROM users WHERE id = ?'); $st->execute([$targetId]);
-            log_user($pdo, 'Benutzer „' . $st->fetchColumn() . '“ entfernt');
-            $pdo->prepare('DELETE FROM users WHERE id = ?')->execute([$targetId]);   // laufende Sitzungen enden mit der naechsten Anfrage
-            json_ok(['status' => 'ok']);
-            break;
-
-        case 'users_set_role':
-            if ($method !== 'POST') json_error('Methode nicht erlaubt.', 405);
-            require_admin();
-            $body = read_json_body();
-            $targetId = (int)($body['id'] ?? 0);
-            $newRole = ($body['role'] ?? 'user') === 'admin' ? 'admin' : 'user';
-            if ($targetId === (int)$_SESSION['user_id'] && $newRole !== 'admin') {
-                json_error('Die eigene Admin-Rolle kann nicht selbst entzogen werden.', 400);
-            }
-            $pdo->prepare('UPDATE users SET role = ? WHERE id = ?')->execute([$newRole, $targetId]);
-            json_ok(['status' => 'ok']);
-            break;
-
-        case 'users_set_fullname':
-            if ($method !== 'POST') json_error('Methode nicht erlaubt.', 405);
-            $body = read_json_body();
-            $targetId = (int)($body['id'] ?? $_SESSION['user_id']);
-            if ($targetId !== (int)$_SESSION['user_id']) require_admin();   // den eigenen Namen darf jeder aendern
-            $newFullName = mb_substr(trim((string)($body['fullName'] ?? '')), 0, 100);
-            if ($newFullName === '') json_error('Bitte einen Namen eingeben.', 400);
-            $pdo->prepare('UPDATE users SET full_name = ? WHERE id = ?')->execute([$newFullName, $targetId]);
-            json_ok(['status' => 'ok']);
-            break;
-
-        case 'users_set_password':
-            if ($method !== 'POST') json_error('Methode nicht erlaubt.', 405);
-            require_admin();
-            $body = read_json_body();
-            $targetId = (int)($body['id'] ?? 0);
-            $newPassword = (string)($body['password'] ?? '');
-            if (strlen($newPassword) < 8) json_error('Passwort muss mindestens 8 Zeichen haben.', 400);
-            $pdo->prepare('UPDATE users SET password_hash = ? WHERE id = ?')->execute([password_hash($newPassword, PASSWORD_DEFAULT), $targetId]);
-            $pdo->prepare('DELETE FROM remember_tokens WHERE user_id = ?')->execute([$targetId]);   // alle Geraete muessen sich neu anmelden
-            json_ok(['status' => 'ok']);
+        case 'users_list': case 'users_save': case 'users_password': case 'users_delete': case 'profile':
+            if ($method !== ($action === 'users_list' ? 'GET' : 'POST')) json_error('Methode nicht erlaubt.', 405);
+            json_ok(users_action($pdo, $action, $method === 'POST' ? read_json_body() : []));
             break;
 
         case 'password':
@@ -122,9 +54,11 @@ try {
             $body = read_json_body();
             if (strlen((string)($body['new'] ?? '')) < 8) json_error('Das neue Passwort muss mindestens 8 Zeichen haben.', 400);
             $st = $pdo->prepare('SELECT password_hash FROM users WHERE id = ?'); $st->execute([$_SESSION['user_id']]);
-            if (!password_verify((string)($body['old'] ?? ''), (string)$st->fetchColumn())) json_error('Das bisherige Passwort stimmt nicht.', 400);
+            $cur = (string)$st->fetchColumn();
+            if (empty($_SESSION['must_change']) && !password_verify((string)($body['old'] ?? ''), $cur)) json_error('Das bisherige Passwort stimmt nicht.', 400);
+            if (password_verify((string)$body['new'], $cur)) json_error('Bitte nimm ein anderes Passwort als bisher.', 400);
             $hash = password_hash((string)$body['new'], PASSWORD_DEFAULT);
-            $pdo->prepare('UPDATE users SET password_hash = ? WHERE id = ?')->execute([$hash, $_SESSION['user_id']]);
+            $pdo->prepare('UPDATE users SET password_hash = ?, must_change = 0 WHERE id = ?')->execute([$hash, $_SESSION['user_id']]);
             kanban_session_start();
             $_SESSION['pw_mark'] = substr(hash('sha256', $hash), 0, 16);   // alle anderen Geraete fliegen raus, dieses bleibt
             $pdo->prepare('DELETE FROM remember_tokens WHERE user_id = ?')->execute([$_SESSION['user_id']]);
