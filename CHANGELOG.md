@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0] - 2026-12-29
+
+Completely rebuilt interface, data model and synchronisation. Existing data is converted automatically on first start, after an automatic backup.
+
+- **Type instead of filling in forms.** One line is enough: "Mrs Klein, power, phone, mail" becomes a contact, "12.01. 15 Uhr" an appointment in the next matching year, "300 € per day net, 10.01 + 17.01" two show days with the final gross price.
+- **Costs are calculated**: rent times show days, posters by piece, side and day, net/gross, deposits and totals. Show days and poster periods appear in the calendar automatically.
+- **Everything saves immediately**, with undo. Works entirely by keyboard, including moving places and cities.
+- **New views**: calendar, address book, settings. Suggestions, abbreviations and custom fields can be managed there.
+- **Files** get tidy names and tags while uploading.
+- **Contacts, tasks and appointments for a whole city**, not only for a single place.
+- **Reliable multi-user editing**: changes are sent as atomic batches, compared field by field. Entry locks are gone; if two people change the same field, both are told and can pick either version. Work continues while offline.
+- **Phone sync** now includes show days, poster periods and task deadlines; calendar and contacts can be switched off per column.
+- Fonts are bundled, no requests to third parties.
+- Removed: sections. Their contents moved to the place itself.
+
 ## [0.1.0] - 2026-12-29
 
 First public release.

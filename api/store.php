@@ -21,10 +21,10 @@ const ITEMS = [
     'field' => ['fields_tbl', ['name' => ['name', 's150'], 'type' => ['type', 's10'], 'always' => ['always_show', 'b'], 'board' => ['on_board', 'b'], 'head' => ['in_head', 'b'], 'sum' => ['in_sum', 'b'], 'kind' => ['kind', 's10'], 'k' => ['aliases', 's500'], 'pos' => ['position', 'i', '!']]],
     'term' => ['terms', ['t' => ['term', 's200'], 'k' => ['aliases', 's500'], 'in' => ['places', 'j'], 'o' => ['origin', 's100'], 'c' => ['color', 's10']]],
     'place' => ['places', ['kind' => ['kind', 's10', '+'], 'col' => ['column_id', 'r'], 'city' => ['city', 's150'], 'place' => ['place', 's150'], 'note' => ['note', 's20000'], 'at' => ['touched', 'i', '!'], 'plan' => ['plan_json', 'j', '!']]],
-    'task' => ['tasks', ['p' => ['place_id', 'r', '+'], 'text' => ['text', 's500'], 'done' => ['done', 'b'], 'date' => ['due', 'd'], 'from' => ['time_from', 's5'], 'to' => ['time_to', 's5'], 'bis' => ['due_by', 'b']]],
-    'event' => ['events', ['p' => ['place_id', 'r', '+'], 'title' => ['title', 's200'], 'date' => ['date', 'd'], 'end' => ['end_date', 'd'], 'from' => ['time_from', 's5'], 'to' => ['time_to', 's5']]],
-    'person' => ['people', ['p' => ['place_id', 'r', '+'], 'anrede' => ['anrede', 's30'], 'name' => ['name', 's200'], 'role' => ['role', 's150'], 'job' => ['job', 's300'], 'tel' => ['tel', 's400'], 'mail' => ['mail', 's500'], 'main' => ['main', 'b']]],
-    'file' => ['docs', ['p' => ['place_id', 'r', '+'], 'name' => ['name', 's200'], 'tags' => ['tags', 'j'], 'ext' => ['ext', 's10', '+'], 'size' => ['size', 'i', '+']]],
+    'task' => ['tasks', ['p' => ['place_id', 'r'], 'text' => ['text', 's500'], 'done' => ['done', 'b'], 'date' => ['due', 'd'], 'from' => ['time_from', 's5'], 'to' => ['time_to', 's5'], 'bis' => ['due_by', 'b']]],
+    'event' => ['events', ['p' => ['place_id', 'r'], 'title' => ['title', 's200'], 'date' => ['date', 'd'], 'end' => ['end_date', 'd'], 'from' => ['time_from', 's5'], 'to' => ['time_to', 's5']]],
+    'person' => ['people', ['p' => ['place_id', 'r'], 'anrede' => ['anrede', 's30'], 'name' => ['name', 's200'], 'role' => ['role', 's150'], 'job' => ['job', 's300'], 'tel' => ['tel', 's400'], 'mail' => ['mail', 's500'], 'main' => ['main', 'b']]],
+    'file' => ['docs', ['p' => ['place_id', 'r'], 'name' => ['name', 's200'], 'tags' => ['tags', 'j'], 'ext' => ['ext', 's10', '+'], 'size' => ['size', 'i', '+']]],
 ];
 const PREFS = ['org' => ['org_name', 's150'], 'words' => ['words', 'j'], 'hide' => ['hidden', 'j'], 'learn' => ['learn', 'b']];
 
@@ -81,8 +81,8 @@ function load_state(PDO $pdo, bool $admin): array
     $pdo->commit();
     foreach (PREFS as $k => $x) $out['pref'][$k] = item_out($x[1], $s[$x[0]]);
     $out['mail'] = ['template' => (string)$s['mail_template'], 'link' => (string)$s['portfolio_link']];
-    if ($admin) $out['sync'] = sync_config_decode((string)$s['sync_config']);   // Zugangsdaten nur fuer Admins
-    $out['version'] = trim((string)@file_get_contents('/opt/eventorg/VERSION')) ?: 'dev';
+    if ($admin) $out['sync'] = (object)sync_config_decode((string)$s['sync_config']);   // Zugangsdaten nur fuer Admins
+    $out['version'] = app_version();
     return $out;
 }
 
@@ -333,6 +333,8 @@ function add_file(PDO $pdo, array $f, array $post, string $who, string $by): arr
     notify_change('ops', ['rev' => $rev, 'by' => $by, 'user' => $who, 'ev' => [['o' => 'add', 't' => 'file', 'row' => $row]]]);
     return ['rev' => $rev, 'row' => $row];
 }
+function app_version(): string { return trim((string)@file_get_contents('/opt/eventorg/VERSION')) ?: 'dev'; }
+
 function send_file(PDO $pdo, int $id, bool $inline): void
 {
     $s = $pdo->prepare('SELECT name, tags, ext, stored_filename FROM docs WHERE id = ? AND deleted_at IS NULL'); $s->execute([$id]);

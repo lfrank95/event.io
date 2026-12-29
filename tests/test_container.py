@@ -29,12 +29,14 @@ try:
     check('zu kurzes Passwort abgelehnt', S.post(B + 'setup.php', json=dict(username='chef', password='kurz')).status_code == 400)
     r = S.post(B + 'setup.php', json=dict(username='chef', password='geheim123')); check('Admin angelegt', r.status_code == 200, r.text); csrf = r.json()['csrf']
     check('zweite Einrichtung gesperrt', requests.post(B + 'setup.php', json=dict(username='boese', password='geheim123'), proxies={'http': None}).status_code == 403)
-    st = S.get(B + 'api.php?action=state').json(); col = st['columns'][0]['id']; check('Startspalten und Version', len(st['columns']) == 4 and st['version'] == open(os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + '/VERSION').read().strip(), st.get('version'))
-    post('create_city', dict(name='Mainz', column_id=col)); card = post('create', dict(entity='card', column_id=col, city_name='Mainz', place_name='Messe'))[1]['id']; sec = post('create', dict(entity='section', card_id=card, name='S'))[1]['id']
-    up = S.post(B + 'api.php?action=upload_file', data={'section_id': sec}, files={'file': ('gross.pdf', b'x' * 9_000_000)}, headers={'X-CSRF-Token': csrf}); check('Upload mit 9 MB', up.status_code == 200, up.text)
-    fid = up.json()['id']; dl = lambda: len(S.get(B + f'api.php?action=download_file&id={fid}').content) == 9_000_000; check('Upload liegt in /config', dl() and ex('sh', '-c', 'find /config/uploads -type f | wc -l') == '1')
+    st = S.get(B + 'api.php?action=state').json(); col = st['col'][0]['id']; check('Startspalten und Version', len(st['col']) == 4 and st['version'] == open(os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + '/VERSION').read().strip(), st.get('version'))
+    ops = lambda *o: post('ops', {'bid': os.urandom(8).hex(), 'ops': list(o)})[1]
+    card = ops({'o': 'add', 't': 'place', 'id': -1, 'd': dict(col=col, city='Mainz', place='Messe')})['map']['-1']
+    up = S.post(B + 'api.php?action=upload_file', data={'p': card}, files={'file': ('gross.pdf', b'x' * 9_000_000)}, headers={'X-CSRF-Token': csrf}); check('Upload mit 9 MB', up.status_code == 200, up.text)
+    fid = up.json()['row']['id']; dl = lambda: len(S.get(B + f'api.php?action=download_file&id={fid}').content) == 9_000_000; check('Upload liegt in /config', dl() and ex('sh', '-c', 'find /config/uploads -type f | wc -l') == '1')
     js = "const s=new WebSocket('ws://127.0.0.1:6799/ws');s.onopen=()=>s.send(JSON.stringify({type:'hello',token:process.argv[1]}));s.onmessage=e=>{console.log(e.data);process.exit()};setTimeout(()=>process.exit(1),5000)"
     check('WebSocket durch Apache', 'hello_ok' in sh('node', '-e', js, S.get(B + 'api.php?action=ws_token').json()['token'], ok=False))
+    check('Oberflaeche wird nach Updates neu geladen', [S.get(B + f).headers.get('Cache-Control') for f in ('', 'js/app.js', 'app.css')] == ['no-store', 'no-cache', 'no-cache'] and S.get(B + 'fonts/inter.woff2').status_code == 200)
     check('Bausteine nicht aufrufbar', [S.get(B + f).status_code for f in ('db.php', 'sync_worker.php', 'ws_verify.php', 'schema.php')] == [403] * 4)
     check('Datenbank nicht im Netz', 'mariadbd' not in ex('sh', '-c', 'cat /proc/net/tcp /proc/net/tcp6 | grep -i ":0CEA" || true'))
     post('sync_request', {'type': 'caldav'}); time.sleep(4); check('Sync-Dienst lebt', S.get(B + 'api.php?action=sync_status').json()['caldav']['alive'])
@@ -44,8 +46,8 @@ try:
     t = time.time(); sh('docker', 'stop', '-t', '60', N); d = time.time() - t; l = logs(); check(f'sauberes Herunterfahren ({d:.0f} s)', d < 25 and 'Shutdown complete' in l, l[-1500:])
     sh('docker', 'rm', N); run(); check('neuer Container, alte Daten', ready() and dl() and S.get(B + 'me.php').status_code == 200, logs()[-1500:]); check('ohne Versionswechsel kein Zusatz-Backup', backups() == b)
     ex('sh', '-c', 'echo 0.0.9 > /config/.version'); sh('docker', 'restart', '-t', '60', N); check('Update: vorher automatisch gesichert', ready() and any('vor-update' in x for x in backups()), backups())
-    csrf = S.get(B + 'me.php').json()['csrf']; post('delete', dict(table='cards', id=card)); check('Karte weg', not dl())
-    print('        ', ex('restore', b[0], '--yes').splitlines()[-1]); check('Restore holt Karte und Datei zurueck', ready() and dl()); check('Sicherung vor dem Restore', any('vor-restore' in x for x in backups()))
+    csrf = S.get(B + 'me.php').json()['csrf']; ops({'o': 'del', 't': 'place', 'id': card}); check('Karte weg', not S.get(B + 'api.php?action=state').json()['place'])
+    print('        ', ex('restore', b[0], '--yes').splitlines()[-1]); check('Restore holt Karte und Datei zurueck', ready() and dl() and len(S.get(B + 'api.php?action=state').json()['place']) == 1); check('Sicherung vor dem Restore', any('vor-restore' in x for x in backups()))
     l = logs(); check('keine PHP-Fehler im Log', not any(w in l for w in ('PHP Fatal', 'PHP Warning', 'PHP Deprecated')), [x for x in l.splitlines() if 'PHP ' in x][:5])
 except Exception as e: check('Abbruch', False, repr(e)[:3000])
 finally:

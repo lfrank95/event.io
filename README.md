@@ -13,12 +13,15 @@
 
 ## Features
 
-- **Kanban board** with cards, sections, contacts, appointments, tasks, files and show dates.
+- **Kanban board** grouped by city, with contacts, appointments, tasks, files, notes and custom fields per place or for a whole city.
+- **Understands what you type** (German): contacts, dates, rents, deposits and poster fees are recognised from a single line, neatly formatted and calculated.
+- **Calendar and address book** built from the board; show days and poster periods appear on their own.
+- **Keyboard first**, with completion, undo and instant saving; equally usable on a phone.
 - **Real database schema** (MariaDB) — every card, contact and appointment is its own row; no JSON blobs.
 - **Per-entry saving** with optimistic conflict detection (compare-and-set): you never silently overwrite someone else's change.
-- **Live updates** via a small WebSocket relay, plus entry locks while someone is editing.
-- **Server-side history** (audit log) with readable before/after descriptions.
-- **CalDAV / CardDAV sync**: appointments and contacts are mirrored one-way from the board to a dedicated calendar and address book (create, update, delete). A background worker keeps the DAV server in sync and self-heals if files go missing.
+- **Live updates** via a small WebSocket relay; you see who is looking at the same place. Short connection losses are bridged.
+- **History** of who changed what, per place and overall.
+- **CalDAV / CardDAV sync**: appointments, deadlines, show days and contacts are mirrored one-way from the board to a dedicated calendar and address book (create, update, delete). A background worker keeps the DAV server in sync and self-heals if files go missing.
 - **E-mail sending** over SMTP; DAV/SMTP passwords are stored encrypted (libsodium).
 - **Nightly backups** (database dump + uploads) to a configurable directory, with retention.
 - Installable as a **PWA**.
@@ -76,6 +79,8 @@ Then open `http://<host>:6700` and create your admin account. Do this right away
 
 One Debian-based image runs MariaDB 11.8 (local socket only, no network port), Apache/PHP, a Node.js WebSocket relay, the DAV sync worker
 and the backup job, supervised by `supervisord`. The image is rebuilt monthly for security updates.
+
+The front end is plain JavaScript without a build step (`public/js`). Bundled fonts: Inter and Space Grotesk (SIL Open Font License, see `public/fonts`).
 
 ## Tests
 

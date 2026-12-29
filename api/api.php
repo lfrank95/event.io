@@ -156,6 +156,10 @@ try {
             json_ok(load_state($pdo, current_user_role() === 'admin'));
             break;
 
+        case 'rev':
+            json_ok(['rev' => (int)$pdo->query('SELECT rev FROM meta WHERE id = 1')->fetchColumn(), 'version' => app_version()]);
+            break;
+
         case 'ops':
             if ($method !== 'POST') json_error('Methode nicht erlaubt.', 405);
             $body = read_json_body();
