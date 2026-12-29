@@ -6,4 +6,6 @@ require_once __DIR__ . '/auth.php';
 header('Content-Type: application/json');
 header('Cache-Control: no-store');
 $user = ws_token_check((string)($_GET['token'] ?? ''));
-echo json_encode($user === null ? ['ok' => false] : ['ok' => true, 'username' => $user]);
+if ($user === null) { echo json_encode(['ok' => false]); exit; }
+$st = db()->prepare('SELECT full_name FROM users WHERE username = ?'); $st->execute([$user]);
+echo json_encode(['ok' => true, 'username' => $user, 'name' => trim((string)$st->fetchColumn()) ?: $user]);

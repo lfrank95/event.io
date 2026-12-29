@@ -34,8 +34,7 @@ $('b-me').onclick = () => {
       await new Promise(r => setTimeout(r, 3000));
     }
   }
-  $('b-me').textContent = (me.fullName || me.username)[0].toUpperCase();
-  $('b-me').title = me.fullName || me.username;
+  drawMe();
   setView('board');
   await document.fonts?.ready;
   if (!open) {

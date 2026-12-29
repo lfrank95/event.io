@@ -15,13 +15,14 @@ function askLogin(setup) {
       : '';
   $('li-go').textContent = setup ? 'Zugang anlegen' : 'Anmelden';
   $('li-keep').hidden = !!setup;
+  $('li-named').hidden = !setup;
   $('li-err').textContent = '';
   $('li-pass').autocomplete = setup ? 'new-password' : 'current-password';
   if (again) $('li-user').value = me.username;
   d.classList.toggle('over', again);
   d.oncancel = e => e.preventDefault();
   d.showModal();
-  $(again ? 'li-pass' : 'li-user').focus();
+  $(again ? 'li-pass' : setup ? 'li-name' : 'li-user').focus();
   return (loginWait = new Promise(done => {
     $('f-login').onsubmit = async e => {
       e.preventDefault();
@@ -31,7 +32,12 @@ function askLogin(setup) {
         const r = await fetch(setup ? 'setup.php' : 'login.php', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: $('li-user').value.trim(), password: $('li-pass').value, rememberMe: $('li-rem').checked }),
+          body: JSON.stringify({
+            username: $('li-user').value.trim(),
+            password: $('li-pass').value,
+            fullName: $('li-name').value.trim(),
+            rememberMe: $('li-rem').checked,
+          }),
         });
         const j = await r.json().catch(() => ({ error: 'Der Server antwortet gerade nicht richtig.' }));
         if (!r.ok) {
@@ -54,9 +60,14 @@ function askLogin(setup) {
   }));
 }
 
+function drawMe() {
+  $('b-me').textContent = (me.fullName || me.username)[0].toUpperCase();
+  $('b-me').title = me.fullName || me.username;
+}
+
 /* ---------- Wer schaut sich gerade was an ---------- */
 function drawViewers() {
-  const at = id => [...new Set([...VIEWERS.values()].filter(v => v.place === id && v.user !== me?.username).map(v => cap(v.user)))],
+  const at = id => [...new Set([...VIEWERS.values()].filter(v => v.place === id && v.user !== me?.username).map(v => v.name || cap(v.user)))],
     html = l => l.map(n => `<i>${esc(n)}</i>`).join('');
   document.querySelectorAll('#board .card .who').forEach(e => e.remove());
   new Set([...VIEWERS.values()].map(v => v.place)).forEach(id => {
@@ -144,9 +155,9 @@ const SERVER_SETS = {
   users: ['Benutzer', 'Zugänge und Rollen', () => `<div id="ul"><p class="dim">Lädt …</p></div>`, true, () => loadUsers()],
   me: [
     'Mein Zugang',
-    'Passwort und Abmelden',
+    'Name, Passwort, Abmelden',
     () =>
-      `<p class="dim">Angemeldet als <b style="color:var(--ink)">${esc(me.fullName || me.username)}</b>${me.role === 'admin' ? ' (Admin)' : ''}.</p><form class="vs" data-f="pw"><div class="g">${inp('pw-old', 'Bisheriges Passwort', '', 'type="password" autocomplete="current-password"')}${inp('pw-new', 'Neues Passwort', '', 'type="password" autocomplete="new-password" minlength="8"')}</div><p class="st" id="pw-st"></p><div class="act"><button type="button" data-act="logout" style="margin-right:auto">Abmelden</button><button class="go">Passwort ändern</button></div></form>`,
+      `<p class="dim">Angemeldet mit dem Benutzernamen <b style="color:var(--ink)">${esc(me.username)}</b>${me.role === 'admin' ? ' (Admin)' : ''}.</p><form class="vs" data-f="name">${inp('me-name', 'Dein Name', me.fullName || me.username, 'autocomplete="name" maxlength="100"')}<p class="dim small" style="margin:0">So sehen dich die anderen, auch im Verlauf.</p><p class="st" id="name-st"></p><div class="act"><button class="go">Name speichern</button></div></form><form class="vs" data-f="pw"><h3 style="margin:18px 0 0">Passwort</h3><div class="g">${inp('pw-old', 'Bisheriges Passwort', '', 'type="password" autocomplete="current-password"')}${inp('pw-new', 'Neues Passwort', '', 'type="password" autocomplete="new-password" minlength="8"')}</div><p class="st" id="pw-st"></p><div class="act"><button type="button" data-act="logout" style="margin-right:auto">Abmelden</button><button class="go">Passwort ändern</button></div></form>`,
   ],
   log: [
     'Änderungsprotokoll',
@@ -215,7 +226,7 @@ async function loadUsers() {
     USERS = (await call('users_list')).users;
     if (!$('ul')) return;
     $('ul').innerHTML =
-      `<ul class="rows">${USERS.map(u => `<li class="row ur"><span class="av" style="--c:#5a6475">${esc((u.full_name || u.username)[0].toUpperCase())}</span><span class="main">${esc(u.full_name || u.username)} <span class="dim small">${esc(u.username)}</span><span class="kc">${bdg(u.role === 'admin' ? 'Admin' : 'Bearbeiten', u.role === 'admin' ? 'zu' : '')}</span></span>${u.username === me.username ? '<span class="dim small" style="padding-right:12px">das bist du</span>' : `<button class="flat small" data-act="role:${u.id}">${u.role === 'admin' ? 'Admin entziehen' : 'Zum Admin machen'}</button><button class="flat small" data-act="upw:${u.id}">Passwort setzen</button><button class="flat small" data-act="udel:${u.id}" style="color:var(--red)">Entfernen</button>`}</li>`).join('')}</ul>
+      `<ul class="rows">${USERS.map(u => `<li class="row ur"><span class="av" style="--c:#5a6475">${esc((u.full_name || u.username)[0].toUpperCase())}</span><span class="main">${esc(u.full_name || u.username)} <span class="dim small">${esc(u.username)}</span><span class="kc">${bdg(u.role === 'admin' ? 'Admin' : 'Bearbeiten', u.role === 'admin' ? 'zu' : '')}</span></span>${u.username === me.username ? '<span class="dim small" style="padding-right:12px">das bist du</span>' : `<button class="flat small" data-act="role:${u.id}">${u.role === 'admin' ? 'Admin entziehen' : 'Zum Admin machen'}</button><button class="flat small" data-act="uname:${u.id}">Name ändern</button><button class="flat small" data-act="upw:${u.id}">Passwort setzen</button><button class="flat small" data-act="udel:${u.id}" style="color:var(--red)">Entfernen</button>`}</li>`).join('')}</ul>
       <form class="vs" data-f="user" style="margin-top:18px"><h3 style="margin:0">Neuer Benutzer</h3><div class="g">${inp('u-full', 'Name', '', 'placeholder="Stefanie"')}${inp('u-name', 'Benutzername zum Anmelden', '', 'autocapitalize="none"')}${inp('u-pass', 'Passwort (mindestens 8 Zeichen)', '', 'type="password" autocomplete="new-password"')}<label>Darf<select id="u-role"><option value="user">Bearbeiten</option><option value="admin">Alles (Admin)</option></select></label></div><p class="st" id="user-st"></p><div class="act"><button type="button" data-act="kick" style="margin-right:auto">Alle Geräte abmelden</button><button class="go">Anlegen</button></div></form>`;
   } catch (e) {
     if ($('ul')) $('ul').textContent = e.message;
@@ -242,6 +253,16 @@ function serverSubmit(f) {
         status('tpl-st', true, 'Gespeichert.');
       } catch (e) {
         status('tpl-st', false, e.message);
+      }
+    } else if (k === 'name') {
+      try {
+        const fullName = $('me-name').value.trim();
+        await call('users_set_fullname', { fullName });
+        me.fullName = fullName;
+        drawMe();
+        status('name-st', true, 'Gespeichert.');
+      } catch (e) {
+        status('name-st', false, e.message);
       }
     } else if (k === 'pw') {
       try {
@@ -309,12 +330,15 @@ async function serverAct(b) {
       if (!sure(b, 'Wirklich alle abmelden?')) return;
       await call('invalidate_all_remember_tokens', {});
       toast('Alle Geräte müssen sich beim nächsten Mal neu anmelden');
-    } else if (a === 'upw') {
-      const li = b.closest('li');
-      if (li.querySelector('form')) return li.querySelector('form').remove();
+    } else if (a === 'upw' || a === 'uname') {
+      const li = b.closest('li'),
+        was = li.querySelector('form'),
+        pw = a === 'upw';
+      was?.remove();
+      if (was?.dataset.a === a) return;
       li.insertAdjacentHTML(
         'beforeend',
-        `<form class="add" style="width:100%;padding:0 10px 10px"><input type="password" autocomplete="new-password" placeholder="Neues Passwort für ${esc(u.full_name || u.username)}" aria-label="Neues Passwort" minlength="8"><button class="go">Setzen</button></form>`,
+        `<form class="add" data-a="${a}" style="width:100%;padding:0 10px 10px"><input ${pw ? `type="password" autocomplete="new-password" minlength="8" placeholder="Neues Passwort für ${esc(u.full_name || u.username)}" aria-label="Neues Passwort"` : `value="${esc(u.full_name || '')}" maxlength="100" aria-label="Name"`}><button class="go">${pw ? 'Setzen' : 'Speichern'}</button></form>`,
       );
       const f = li.querySelector('form');
       f.querySelector('input').focus();
@@ -322,9 +346,11 @@ async function serverAct(b) {
         e.preventDefault();
         e.stopPropagation();
         try {
-          await call('users_set_password', { id: u.id, password: f.querySelector('input').value });
+          const v = f.querySelector('input').value;
+          await call(pw ? 'users_set_password' : 'users_set_fullname', { id: u.id, ...(pw ? { password: v } : { fullName: v }) });
           f.remove();
-          toast('Passwort gesetzt');
+          if (pw) toast('Passwort gesetzt');
+          else loadUsers();
         } catch (x) {
           toast(x.message);
         }

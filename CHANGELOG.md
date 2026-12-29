@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.1] - 2026-12-29
+
+- Full name can be entered during first-time setup and changed later in the settings; admins can also change the names of other users.
+- The name (instead of the user name) is shown to others looking at the same place.
+- Board columns have a fixed width instead of stretching across the page.
+
 ## [0.2.0] - 2026-12-29
 
 Completely rebuilt interface, data model and synchronisation. Existing data is converted automatically on first start, after an automatic backup.

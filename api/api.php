@@ -95,11 +95,11 @@ try {
 
         case 'users_set_fullname':
             if ($method !== 'POST') json_error('Methode nicht erlaubt.', 405);
-            require_admin();
             $body = read_json_body();
-            $targetId = (int)($body['id'] ?? 0);
-            $newFullName = trim($body['fullName'] ?? '');
-            if ($newFullName === '') json_error('Name darf nicht leer sein.', 400);
+            $targetId = (int)($body['id'] ?? $_SESSION['user_id']);
+            if ($targetId !== (int)$_SESSION['user_id']) require_admin();   // den eigenen Namen darf jeder aendern
+            $newFullName = mb_substr(trim((string)($body['fullName'] ?? '')), 0, 100);
+            if ($newFullName === '') json_error('Bitte einen Namen eingeben.', 400);
             $pdo->prepare('UPDATE users SET full_name = ? WHERE id = ?')->execute([$newFullName, $targetId]);
             json_ok(['status' => 'ok']);
             break;

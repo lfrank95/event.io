@@ -191,7 +191,7 @@ function verifyToken(token) {
     const req = http.get(url, { timeout: 4000 }, (res) => {
       let body = '';
       res.on('data', (c) => { body += c; });
-      res.on('end', () => { try { const j = JSON.parse(body); resolve(j.ok ? j.username : null); } catch (e) { resolve(null); } });
+      res.on('end', () => { try { const j = JSON.parse(body); resolve(j.ok ? j : null); } catch (e) { resolve(null); } });
     });
     req.on('error', () => resolve(null));
     req.on('timeout', () => { req.destroy(); resolve(null); });
@@ -202,7 +202,7 @@ function verifyToken(token) {
 function setView(socket, place) {
   if (socket.view === place) return;
   socket.view = place;
-  broadcast(JSON.stringify({ type: 'view', conn: socket.connId, user: socket.user, place }), socket);
+  broadcast(JSON.stringify({ type: 'view', conn: socket.connId, user: socket.user, name: socket.name, place }), socket);
 }
 function handleClientMessage(socket, text) {
   let msg;
@@ -214,9 +214,9 @@ function handleClientMessage(socket, text) {
     verifyToken(String(msg.token || '')).then((user) => {
       socket.authing = false;
       if (!user) { sendTo(socket, { type: 'auth_failed' }); socket.end(); return; }
-      socket.authed = true; socket.user = user;
-      sendTo(socket, { type: 'hello_ok', conn: socket.connId, user,
-        views: [...clients].filter((c) => c.authed && c.view && c !== socket).map((c) => ({ conn: c.connId, user: c.user, place: c.view })) });
+      socket.authed = true; socket.user = user.username; socket.name = user.name || user.username;
+      sendTo(socket, { type: 'hello_ok', conn: socket.connId, user: socket.user,
+        views: [...clients].filter((c) => c.authed && c.view && c !== socket).map((c) => ({ conn: c.connId, user: c.user, name: c.name, place: c.view })) });
     });
     return;
   }

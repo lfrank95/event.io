@@ -143,6 +143,9 @@ def einstellungen():
         a.p.click('label:has(#caldav-auto)'); a.p.locator('[data-f=caldav] .go').click(); check('Zugang gespeichert', a.sees('#caldav-st', 'Gespeichert') or a.sees('#caldav-st', 'Server'), a.t('#caldav-st')); api_.add('event', p=d, title='Handytermin', date='2027-03-03', **{'from': '10:00'}); check('Termin landet beim Handy-Kalender', until(lambda: any('Handytermin' in x for x in dav_files().values()), 20)); check('Status zeigt den Abgleich', a.sees('#caldav-st', 'auf dem Server', 15), a.t('#caldav-st'))
         a.p.reload(); a.p.wait_for_function('ready'); a.k.press('e'); a.p.locator('#sn button', has_text='CalDAV').click(); check('Nach dem Neuladen noch da', a.p.input_value('#caldav-url') == DAV + 'cal/' and a.p.is_checked('#caldav-auto') and 'Benutzername' in a.t('#sp'))
         a.p.locator('#sn button', has_text='Zugänge').click(); a.p.wait_for_selector('#u-name'); a.p.fill('#u-full', 'Clara'); a.p.fill('#u-name', 'clara'); a.p.fill('#u-pass', 'passwort1'); a.p.locator('[data-f=user] .go').click(); check('Benutzer angelegt', a.sees('#ul', 'clara'), a.t('#ul')); x = Client('clara'); check('und kann sich anmelden', x.state()['rev'] > 0)
+        a.p.locator('.ur', has_text='clara').locator('[data-act^=uname]').click(); a.p.locator('.ur form input').fill('Clara Neu'); a.p.locator('.ur form .go').click(); check('Admin ändert Namen', a.sees('#ul', 'Clara Neu'))
+        b.p.click('#b-me'); b.p.fill('#me-name', 'Ben Beispiel'); b.p.press('#me-name', 'Enter'); check('Eigener Name änderbar', b.sees('#name-st', 'Gespeichert') and Client('ben').s.get(BASE + 'me.php').json()['fullName'] == 'Ben Beispiel'); check('Fremder Name nur als Admin', Client('ben').post('users_set_fullname', {'id': 1, 'fullName': 'X'})[0] == 403)
+        b.p.reload(); b.p.wait_for_function('ready&&ws'); b.open(d); a.p.wait_for_timeout(500); check('Andere sehen den vollen Namen', a.ev("[...VIEWERS.values()].some(v=>v.name==='Ben Beispiel')")); b.close()
         a.p.locator('.ur', has_text='clara').locator('[data-act^=udel]').click(); a.p.locator('.ur', has_text='clara').locator('[data-act^=udel]').click(); check('Entfernen nach zweitem Klick', until(lambda: 'clara' not in a.t('#ul')))
         a.p.locator('#sn button', has_text='protokoll').click(); check('Protokoll', a.sees('#jl', 'Anna')); a.p.fill('#j-find', 'Einstellungsplatz'); check('Protokoll durchsuchen', until(lambda: a.p.locator('#jl li').count() > 0 and all('Einstellungsplatz' in x for x in a.p.locator('#jl li').all_inner_texts())), a.t('#jl')[:200])
         a.p.locator('#sn button', has_text='Vorschläge').first.click(); a.p.fill('#t-new', 'Hüpfburg'); a.p.press('#t-new', 'Enter'); check('Neuer Vorschlag', until(lambda: any(t['t'] == 'Hüpfburg' for t in api_.state()['term'])) and b.ev("S.terms.some(t=>t.t==='Hüpfburg')"))
@@ -173,7 +176,7 @@ def erster_start():
     "Allererster Start ohne Benutzer (läuft zuletzt)"
     sql('DELETE FROM users')
     with page(login=False) as a:
-        a.p.wait_for_selector('#login[open]'); check('Begrüßung', a.sees('#li-h', 'Willkommen')); a.p.fill('#li-user', 'chef'); a.p.fill('#li-pass', 'langgenug1'); a.p.click('#li-go'); check('Drin', until(lambda: a.ev('ready')), a.t('#li-err')); check('Als Admin', a.ev("me&&me.role") == 'admin')
+        a.p.wait_for_selector('#login[open]'); check('Begrüßung', a.sees('#li-h', 'Willkommen')); a.p.fill('#li-name', 'Lena Chefin'); a.p.fill('#li-user', 'chef'); a.p.fill('#li-pass', 'langgenug1'); a.p.click('#li-go'); check('Drin', until(lambda: a.ev('ready')), a.t('#li-err')); check('Als Admin mit vollem Namen', a.ev("me&&me.role+me.fullName") == 'adminLena Chefin')
 
 def skriptfehler():
     "Keine JavaScript-Fehler in allen Durchläufen"
