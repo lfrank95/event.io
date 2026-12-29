@@ -96,57 +96,13 @@ function notify_change(string $type, array $payload): void
     }
 }
 
-// ---------- Werte vereinheitlichen ----------
-// Browser und Datenbank schreiben denselben Wert unterschiedlich (true/1, "14:00"/"14:00:00", null/""). Verglichen und
-// gespeichert wird deshalb immer die einheitliche Form - sonst entstehen Konflikte, die keine sind.
-const FLAG_COLUMNS = ['done', 'pinned', 'locked', 'create_task'];
-const DATETIME_COLUMNS = ['start_at', 'end_at'];
-const DATE_COLUMNS = ['date', 'end_date'];
-const ID_COLUMNS = ['linked_task_id', 'main_contact_id', 'column_id', 'position'];
-
-function norm_value(string $column, $v): string
+// Im Container /config/uploads: ausserhalb des Web-Ordners, dauerhaft und im Backup enthalten.
+function uploads_base(): ?string { return realpath(getenv('UPLOADS_DIR') ?: __DIR__ . '/uploads') ?: null; }
+function stored_path(string $stored): ?string
 {
-    if (in_array($column, FLAG_COLUMNS, true)) return $v ? '1' : '0';
-    if ($v === null || $v === false) return '';
-    if ($v === true) return '1';
-    if (is_array($v)) return json_encode($v);
-    $v = (string)$v;
-    if (in_array($column, DATETIME_COLUMNS, true) && $v !== '') return substr(str_replace('T', ' ', $v), 0, 16);
-    if (in_array($column, DATE_COLUMNS, true)) return substr($v, 0, 10);
-    return $v;
-}
-// Wert, der in die Datenbank geschrieben wird
-function db_value(string $column, $v)
-{
-    $n = norm_value($column, $v);
-    if ($column === 'position' || in_array($column, FLAG_COLUMNS, true)) return (int)$n;
-    if ($n === '' && ($v === null || in_array($column, array_merge(DATETIME_COLUMNS, DATE_COLUMNS, ID_COLUMNS), true))) return null;
-    if (in_array($column, ID_COLUMNS, true)) return (int)$n;
-    return $n;
-}
-// Wert, wie ihn die Oberflaeche bekommt
-function out_value(string $column, $v)
-{
-    return $v !== null && in_array($column, DATETIME_COLUMNS, true) ? substr((string)$v, 0, 16) : $v;
-}
-
-// Compare-and-swap fuer ein einzelnes Feld: gespeichert wird nur, wenn in der Datenbank noch der Wert steht, den der
-// Client zuletzt gesehen hat. Steht der gewuenschte Wert schon da (wiederholte Anfrage), ist das ebenfalls ein Erfolg.
-// "position" ist reine Sortierung - dort gewinnt einfach der letzte. $field/$table kommen nur aus Positivlisten.
-function cas_update(PDO $pdo, string $table, int $id, string $field, $expectedOld, $newValue): array
-{
-    $stmt = $pdo->prepare("SELECT `$field` FROM `$table` WHERE id = ? FOR UPDATE");
-    $stmt->execute([$id]);
-    $row = $stmt->fetch(PDO::FETCH_NUM);
-    if (!$row) return ['status' => 'not_found'];
-    $cur = norm_value($field, $row[0]);
-    $new = db_value($field, $newValue);
-    if ($cur === norm_value($field, $new)) return ['status' => 'ok', 'value' => out_value($field, $new)];
-    if ($field !== 'position' && $cur !== norm_value($field, $expectedOld)) {
-        return ['status' => 'conflict', 'current_value' => out_value($field, $row[0])];
-    }
-    $pdo->prepare("UPDATE `$table` SET `$field` = ?" . ($table === 'files' ? '' : ', version = version + 1') . ' WHERE id = ?')->execute([$new, $id]);
-    return ['status' => 'ok', 'value' => out_value($field, $new)];
+    $base = uploads_base();
+    $t = $base ? realpath($base . '/' . $stored) : false;
+    return $t && strpos($t, $base . '/') === 0 && is_file($t) ? $t : null;
 }
 
 // Echte Besucher-Adresse: direkt per REMOTE_ADDR - ausser die Verbindung kommt aus dem privaten Netz

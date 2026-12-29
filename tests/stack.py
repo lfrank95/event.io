@@ -1,5 +1,5 @@
 """Startet die komplette App lokal (MariaDB, PHP, WebSocket, Sync-Dienst, Radicale als DAV-Server) in einem Wegwerf-Ordner."""
-import json, os, shutil, socket, subprocess, sys, tempfile, time, atexit
+import json, os, shutil, socket, subprocess, sys, tempfile, time, atexit, uuid
 import requests
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -70,14 +70,19 @@ class Client:
         r = self.s.post(BASE + 'api.php?action=' + action, json=body or {}, headers={'X-CSRF-Token': self.csrf}, timeout=timeout)
         return r.status_code, r.json()
     def get(self, action): r = self.s.get(BASE + 'api.php?action=' + action); return r.status_code, r.json()
-    def create(self, entity, **f):
-        code, j = self.post('create', dict(entity=entity, **f)); assert code == 200, j; return j['id']
-    def patch(self, table, id, field, old, new): return self.post('patch', dict(table=table, id=id, field=field, expected_old=old, new_value=new))
-    def upload(self, sec, name='x.pdf', data=b'x'):
-        r = self.s.post(BASE + 'api.php?action=upload_file', data={'section_id': sec}, files={'file': (name, data)}, headers={'X-CSRF-Token': self.csrf}); return r.status_code, r.json()
-    def card(self, place, city='Mainz', col=1):
-        self.post('create_city', {'name': city, 'column_id': col}); c = self.create('card', column_id=col, city_name=city, place_name=place)
-        return c, self.create('section', card_id=c, name='Platz')
+    def ops(self, *ops, bid=None):
+        code, j = self.post('ops', {'bid': bid or f'test:{uuid.uuid4().hex}', 'ops': list(ops)}); assert code == 200, j; return j
+    def add(self, t, **d):
+        r = self.ops({'o': 'add', 't': t, 'id': -1, 'd': d}); assert 'ok' in r['res'][0], r; return r['map']['-1']
+    def set(self, t, id, **c): return self.ops({'o': 'set', 't': t, 'id': id, 'c': c})['res'][0]
+    def val(self, p, f, old, new): return self.ops({'o': 'val', 'p': p, 'f': f, 'old': old, 'new': new})['res'][0]
+    def rm(self, t, id): return self.ops({'o': 'del', 't': t, 'id': id})['res'][0]
+    def back(self, t, id): return self.ops({'o': 'back', 't': t, 'id': id})['res'][0]
+    def state(self): return self.get('state')[1]
+    def upload(self, place, name='x.pdf', data=b'x', **d):
+        r = self.s.post(BASE + 'api.php?action=upload_file', data=dict(p=place, **d), files={'file': (name, data)}, headers={'X-CSRF-Token': self.csrf}); return r.status_code, r.json()
+    def place(self, place, city='Mainz', col=1): return self.add('place', col=col, city=city, place=place)
+    def field(self, name): return next(f['id'] for f in self.state()['field'] if f['name'] == name)
 
 def dav_files(kind='cal'):
     d = f'{DIR}/rad/collection-root/u/{kind}'

@@ -28,11 +28,8 @@ const WS_MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const clients = new Set();
 // Adresse der App (fuer die Pruefung der Anmelde-Tokens) - im Docker-Netz der Servicename "app".
 const APP_URL = process.env.APP_INTERNAL_URL || 'http://app';
-const LOCK_TTL_MS = 90 * 1000;      // Sperre verfaellt, wenn 90s kein Herzschlag kommt
 const AUTH_TIMEOUT_MS = 8 * 1000;   // wer sich nicht anmeldet, wird getrennt
 let nextConnId = 1;
-// Eintrags-Sperren: key (z.B. "contacts:12") -> { conn, user, ts }
-const locks = new Map();
 
 function acceptKeyFor(clientKey) {
   return crypto.createHash('sha1').update(clientKey + WS_MAGIC).digest('base64');
@@ -160,7 +157,7 @@ server.on('upgrade', (req, socket) => {
       if (frame.opcode === 0x1) handleClientMessage(socket, frame.payload.toString('utf8'));
     }
   });
-  const cleanup = () => { clients.delete(socket); releaseAllOf(socket); };
+  const cleanup = () => { clients.delete(socket); setView(socket, 0); };
   socket.on('close', cleanup);
   socket.on('error', cleanup);
 });
@@ -171,7 +168,7 @@ server.on('upgrade', (req, socket) => {
 const PING_FRAME = Buffer.from([0x89, 0x00]);
 setInterval(() => {
   for (const socket of clients) {
-    if (socket.isAlive === false) { socket.destroy(); clients.delete(socket); releaseAllOf(socket); continue; }
+    if (socket.isAlive === false) { socket.destroy(); clients.delete(socket); setView(socket, 0); continue; }
     socket.isAlive = false;
     try { socket.write(PING_FRAME); } catch (e) { clients.delete(socket); }
   }
@@ -200,13 +197,12 @@ function verifyToken(token) {
     req.on('timeout', () => { req.destroy(); resolve(null); });
   });
 }
-function releaseLock(key) {
-  if (!locks.has(key)) return;
-  locks.delete(key);
-  broadcast(JSON.stringify({ type: 'unlock', key }));
-}
-function releaseAllOf(socket) {
-  for (const [key, l] of [...locks]) if (l.conn === socket.connId) releaseLock(key);
+
+// Wer schaut sich gerade welchen Platz an? Reine Anzeige - gespeichert wird ueber die API, Konflikte klaert der Server dort.
+function setView(socket, place) {
+  if (socket.view === place) return;
+  socket.view = place;
+  broadcast(JSON.stringify({ type: 'view', conn: socket.connId, user: socket.user, place }), socket);
 }
 function handleClientMessage(socket, text) {
   let msg;
@@ -220,38 +216,13 @@ function handleClientMessage(socket, text) {
       if (!user) { sendTo(socket, { type: 'auth_failed' }); socket.end(); return; }
       socket.authed = true; socket.user = user;
       sendTo(socket, { type: 'hello_ok', conn: socket.connId, user,
-        locks: [...locks].map(([key, l]) => ({ key, user: l.user, conn: l.conn })) });
+        views: [...clients].filter((c) => c.authed && c.view && c !== socket).map((c) => ({ conn: c.connId, user: c.user, place: c.view })) });
     });
     return;
   }
   if (!socket.authed) return; // alles Weitere nur nach erfolgreicher Anmeldung
-  const key = typeof msg.key === 'string' ? msg.key.slice(0, 120) : '';
-  if (msg.type === 'lock' && key) {
-    const cur = locks.get(key);
-    if (!cur || cur.conn === socket.connId) {
-      locks.set(key, { conn: socket.connId, user: socket.user, ts: Date.now() });
-      if (!cur) broadcast(JSON.stringify({ type: 'lock', key, user: socket.user, conn: socket.connId }));
-    } else {
-      sendTo(socket, { type: 'lock_denied', key, user: cur.user, conn: cur.conn });
-    }
-  } else if (msg.type === 'unlock' && key) {
-    const cur = locks.get(key);
-    if (cur && cur.conn === socket.connId) releaseLock(key);
-  } else if (msg.type === 'beat') {
-    for (const l of locks.values()) if (l.conn === socket.connId) l.ts = Date.now();
-  } else if (msg.type === 'draft' && key) {
-    const cur = locks.get(key);
-    if (cur && cur.conn === socket.connId) {
-      broadcast(JSON.stringify({ type: 'draft', key, user: socket.user,
-        label: String(msg.label || '').slice(0, 60), value: String(msg.value ?? '').slice(0, 200) }), socket);
-    }
-  }
+  if (msg.type === 'view') setView(socket, Number.isInteger(msg.place) ? msg.place : 0);
 }
-// Verwaiste Sperren (kein Herzschlag) regelmaessig aufraeumen
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, l] of [...locks]) if (now - l.ts > LOCK_TTL_MS) releaseLock(key);
-}, 15000);
 
 server.listen(PORT, process.env.WS_HOST || undefined, () => {
   console.log(`WebSocket-Relay laeuft auf Port ${PORT}`);

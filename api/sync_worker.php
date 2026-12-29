@@ -8,6 +8,7 @@ declare(strict_types=1);
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 require_once __DIR__ . '/sync_engine.php';
 require_once __DIR__ . '/sync_worker_lib.php';
+require_once __DIR__ . '/store.php';
 
 $interval = max(2, (int)(getenv('SYNC_INTERVAL') ?: 10));
 $fullEvery = max(60, (int)(getenv('SYNC_FULL_EVERY') ?: 900));
@@ -29,7 +30,9 @@ try {
         // Auftrag nur abhaken, wenn inzwischen kein neuer kam
         if ($asked) $pdo->prepare('UPDATE dav_state SET requested_at = NULL WHERE type = ? AND requested_at = ?')->execute([$type, $askedAt[$type]]);
     };
+    $purged = 0;
     while (true) {
+        if (time() - $purged > 86400) { $purged = time(); if ($n = purge_deleted($pdo)) $say("$n seit über 30 Tagen gelöschte Einträge endgültig entfernt"); }
         $askedAt = $pdo->query('SELECT type, requested_at FROM dav_state')->fetchAll(PDO::FETCH_KEY_PAIR);
         $pdo->exec('UPDATE dav_state SET heartbeat_at = NOW()');
         foreach (sync_worker_tick(get_sync_config($pdo), $state, time(), $fullEvery, $askedAt, 'dav_sync', $report) as $line) $say($line);

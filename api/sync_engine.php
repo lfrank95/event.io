@@ -26,39 +26,55 @@ function get_sync_config(PDO $pdo): array
 }
 
 const DAV_KINDS = [
-    'caldav' => ['ext' => '.ics', 'mime' => 'text/calendar; charset=utf-8', 'table' => 'appointments', 'stamp' => 'caldav_synced_at'],
-    'carddav' => ['ext' => '.vcf', 'mime' => 'text/vcard; charset=utf-8', 'table' => 'contacts', 'stamp' => 'carddav_synced_at'],
+    'caldav' => ['ext' => '.ics', 'mime' => 'text/calendar; charset=utf-8'],
+    'carddav' => ['ext' => '.vcf', 'mime' => 'text/vcard; charset=utf-8'],
 ];
+
+// Datum/Uhrzeit aus der Datenbank -> Angaben fuer build_calendar(); ohne Uhrzeit ganztaegig
+function dav_when(string $date, string $end, string $from, string $to): array
+{
+    if ($from === '') return ['date' => $date, 'end_date' => $end ?: $date];
+    return ['start' => "$date $from", 'end' => $to !== '' ? ($end ?: $date) . ' ' . $to : ($end !== '' ? "$end $from" : null)];
+}
+// "Eva von der Heide" -> Vorname, Nachname (fuer die Sortierung im Handy)
+function split_name(string $n): array
+{
+    if (!preg_match('/^(.*?)\s+((?:(?:von|van|de|der|den|dem|zu|zum|zur)\s+)*\S+)$/iu', trim($n), $m)) return ['', trim($n)];
+    return [$m[1], $m[2]];
+}
 
 // SOLL-Zustand: [uid => ['id' => Zeilen-ID, 'label' => ..., 'body' => Dateiinhalt, 'hash' => Pruefsumme]]
 function dav_desired(PDO $pdo, string $type, array $cfg): array
 {
-    $excluded = array_map('intval', (array)($cfg['excludedColumns'] ?? []));
-    $where = $excluded ? ' WHERE (s.card_id IS NULL OR c.column_id NOT IN (' . implode(',', $excluded) . '))' : '';
-    $from = ' JOIN sections s ON x.section_id = s.id LEFT JOIN cards c ON s.card_id = c.id' . $where;
-    $place = fn($r) => $r['card_id'] === null ? (string)$r['s_city'] : $r['c_city'] . ' - ' . $r['place_name'];
-    $cols = 's.card_id, s.city_name AS s_city, c.city_name AS c_city, c.place_name';
+    $flag = $type === 'caldav' ? 'in_calendar' : 'in_contacts';
+    $from = " JOIN places p ON p.id = x.place_id AND p.deleted_at IS NULL LEFT JOIN columns_tbl c ON c.id = p.column_id WHERE x.deleted_at IS NULL AND (p.kind = 'city' OR c.$flag = 1)";
+    $place = fn($r) => $r['kind'] === 'city' ? (string)$r['city'] : $r['city'] . ' - ' . $r['place'];
     $out = [];
     if ($type === 'caldav') {
-        foreach ($pdo->query("SELECT x.id, x.title, x.start_at, x.end_at, x.notes, $cols FROM appointments x$from")->fetchAll() as $a) {
-            if (empty($a['start_at'])) continue;   // ohne Beginn kein Kalendereintrag
-            $uid = "termin-{$a['id']}@eventorg";
-            $ev = ['uid' => $uid, 'summary' => $place($a) . ': ' . $a['title'], 'start' => $a['start_at'], 'end' => $a['end_at'], 'notes' => (string)$a['notes']];
-            $out[$uid] = ['id' => (int)$a['id'], 'label' => (string)$a['title'], 'event' => $ev, 'hash' => hash('sha256', build_calendar([$ev], 'x'))];
+        $put = function (string $uid, int $id, array $ev) use (&$out): void { $ev['uid'] = $uid; $out[$uid] = ['id' => $id, 'label' => $ev['summary'], 'event' => $ev, 'hash' => hash('sha256', build_calendar([$ev], 'x'))]; };
+        foreach ($pdo->query("SELECT x.*, p.kind, p.city, p.place FROM events x$from")->fetchAll() as $a)
+            $put("termin-{$a['id']}@eventorg", (int)$a['id'], ['summary' => $place($a) . ': ' . $a['title']] + dav_when($a['date'], (string)$a['end_date'], $a['time_from'], $a['time_to']));
+        // offene Aufgaben mit Frist
+        foreach ($pdo->query("SELECT x.*, p.kind, p.city, p.place FROM tasks x$from AND x.done = 0 AND x.due IS NOT NULL")->fetchAll() as $a)
+            $put("frist-{$a['id']}@eventorg", (int)$a['id'], ['summary' => ($a['due_by'] ? 'Frist: ' : 'Aufgabe: ') . $a['text'] . ' (' . $place($a) . ')'] + dav_when($a['due'], '', $a['time_from'], $a['time_to']));
+        // Vorstellungen und Plakate, die die App aus Platzmiete und Plakatierung abgeleitet hat
+        foreach ($pdo->query("SELECT p.id, p.kind, p.city, p.place, p.plan_json FROM places p JOIN columns_tbl c ON c.id = p.column_id WHERE p.deleted_at IS NULL AND c.in_calendar = 1 AND p.plan_json IS NOT NULL")->fetchAll() as $a) {
+            $plan = json_decode($a['plan_json'], true) ?: [];
+            foreach ($plan['events'] ?? [] as $e) $put('plan-' . $a['id'] . '-' . substr(md5($e['date'] . $e['title']), 0, 12) . '@eventorg', (int)$a['id'], ['summary' => $place($a) . ': ' . $e['title'], 'date' => $e['date']]);
+            foreach ($plan['spans'] ?? [] as $e) $put('plan-' . $a['id'] . '-' . substr(md5($e['from'] . $e['to'] . $e['title']), 0, 12) . '@eventorg', (int)$a['id'], ['summary' => $place($a) . ': ' . $e['title'], 'date' => $e['from'], 'end_date' => $e['to']]);
         }
         return $out;
     }
-    $lists = [];
-    foreach (['phone', 'email'] as $f) {
-        foreach ($pdo->query("SELECT contact_id, $f AS v FROM contact_{$f}s WHERE $f <> '' ORDER BY position, id")->fetchAll() as $r) $lists[$f][$r['contact_id']][] = $r['v'];
-    }
-    foreach ($pdo->query("SELECT x.id, x.vorname, x.nachname, x.anrede, x.role, x.notes, $cols FROM contacts x$from")->fetchAll() as $c) {
-        $phones = $lists['phone'][$c['id']] ?? []; $emails = $lists['email'][$c['id']] ?? [];
+    $list = fn(string $s) => array_values(array_filter(array_map('trim', preg_split('/[,;\n]+/', $s))));
+    foreach ($pdo->query("SELECT x.*, p.kind, p.city, p.place FROM people x$from")->fetchAll() as $c) {
+        $phones = $list($c['tel']); $emails = $list($c['mail']);
         if (!$phones && !$emails) continue;   // ohne Nummer und Mail auf dem Handy nutzlos
         $uid = "kontakt-{$c['id']}@eventorg";
-        $vorname = $c['vorname'] ?: (in_array($c['anrede'], ['Herr', 'Frau'], true) && $c['nachname'] ? $c['anrede'] : '');
-        $body = build_vcard($uid, (string)$vorname, (string)$c['nachname'], $place($c), (string)$c['role'], $phones, $emails, (string)$c['notes']);
-        $out[$uid] = ['id' => (int)$c['id'], 'label' => trim($c['vorname'] . ' ' . $c['nachname']) ?: 'Kontakt', 'body' => $body, 'hash' => hash('sha256', $body)];
+        [$vor, $nach] = split_name($c['name']);
+        if ($vor === '' && $nach !== '' && in_array($c['anrede'], ['Herr', 'Frau'], true)) $vor = $c['anrede'];
+        $title = implode(', ', array_filter([$c['role'], $c['job']]));
+        $body = build_vcard($uid, $vor, $nach, $place($c), $title, $phones, $emails, '');
+        $out[$uid] = ['id' => (int)$c['id'], 'label' => $c['name'] ?: 'Kontakt', 'body' => $body, 'hash' => hash('sha256', $body)];
     }
     return $out;
 }
@@ -88,7 +104,6 @@ function dav_sync(string $type, bool $full): array
         $save = $pdo->prepare('REPLACE INTO dav_objects (type, uid, target, item_id, hash, etag, synced_at) VALUES (?, ?, ?, ?, ?, ?, NOW())');
         $forget = $pdo->prepare('DELETE FROM dav_objects WHERE type = ? AND uid = ?');
         $adopt = $pdo->prepare('UPDATE dav_objects SET etag = ? WHERE type = ? AND uid = ?');
-        $done = [];
         $problem = function (string $label, array $r) use (&$res): void {
             $res['failed']++; $res['errors'][] = "$label: " . dav_error_text($r);
             if (dav_is_server_problem($r)) throw new RuntimeException($label . ': ' . dav_error_text($r));   // nicht jeden Eintrag einzeln auflaufen lassen
@@ -107,7 +122,7 @@ function dav_sync(string $type, bool $full): array
             $r = dav_put($cfg, $file, $w['body'] ?? build_calendar([$w['event']]), $kind['mime']);
             if (!$r['ok']) { $problem($w['label'], $r); continue; }
             $save->execute([$type, $uid, $target, $w['id'], $w['hash'], $r['etag']]);
-            $res['synced']++; $done[] = $w['id'];
+            $res['synced']++;
         }
         // Weg damit: was wir hochgeladen haben und nicht mehr gewollt ist - im vollen Lauf auch alles Unbekannte
         $gone = [];
@@ -126,12 +141,6 @@ function dav_sync(string $type, bool $full): array
         $res['ok'] = false;
         if (!in_array($e->getMessage(), $res['errors'], true)) $res['errors'][] = $e->getMessage();
     } finally {
-        if (!empty($done)) {   // Anzeige "Synchronisiert" in der App, live an alle offenen Browser
-            $in = implode(',', array_map('intval', $done));
-            $pdo->exec("UPDATE {$kind['table']} SET {$kind['stamp']} = NOW(), updated_at = updated_at WHERE id IN ($in)");
-            $at = $pdo->query('SELECT UNIX_TIMESTAMP()')->fetchColumn();
-            foreach (array_chunk($done, 500) as $ids) notify_change('dav_synced', ['table' => $kind['table'], 'ids' => $ids, 'at' => (int)$at]);
-        }
         $pdo->query("SELECT RELEASE_LOCK($lock)")->fetchColumn();
     }
     return $res;

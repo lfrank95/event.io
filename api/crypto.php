@@ -65,7 +65,7 @@ function sync_config_encode($cfg): string
     return json_encode($cfg);
 }
 
-// Einmalig/laufend: Klartext-Altbestand verschluesseln und alte Audit-Log-Eintraege mit Passwoertern bereinigen.
+// Einmalig/laufend: Klartext-Altbestand verschluesseln.
 function sync_config_migrate(PDO $pdo): void
 {
     if (secret_key() === null) { error_log('WARNUNG: SETTINGS_ENC_KEY ist nicht gesetzt - Zugangsdaten werden im Klartext gespeichert.'); return; }
@@ -82,7 +82,6 @@ function sync_config_migrate(PDO $pdo): void
                 ->execute([sync_config_encode($cfg), $raw]);
         }
     }
-    $pdo->exec("UPDATE audit_log SET old_value = NULL, new_value = NULL WHERE entity_type = 'settings' AND field = 'syncConfig' AND (old_value IS NOT NULL OR new_value IS NOT NULL)");
 }
 
 // Vergleichsform fuer die Konflikt-Pruefung (compare-and-swap) der Sync-Einstellungen: leere Werte und die

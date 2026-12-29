@@ -16,8 +16,8 @@ $pdo = db();
 $pdo->query("SELECT GET_LOCK('kanban_setup', 10)")->fetchColumn();   // zwei gleichzeitige Einrichtungen: nur eine gewinnt
 if (!no_users_yet()) json_error('Es gibt schon einen Zugang – bitte anmelden.', 403);
 $pdo->prepare("INSERT INTO users (username, full_name, password_hash, role) VALUES (?, ?, ?, 'admin')")->execute([$username, $username, password_hash($password, PASSWORD_DEFAULT)]);
-if (!$pdo->query('SELECT 1 FROM columns_tbl LIMIT 1')->fetchColumn()) {
-    $pdo->exec("INSERT INTO columns_tbl (title, position, color) VALUES ('Angefragt', 0, '#4a5568'), ('In Verhandlung', 1, '#8a6d1d'), ('Zugesagt', 2, '#1f7a5c'), ('Abgesagt', 3, '#8a3242')");
+if (!$pdo->query('SELECT 1 FROM columns_tbl WHERE deleted_at IS NULL LIMIT 1')->fetchColumn()) {
+    $pdo->exec("INSERT INTO columns_tbl (title, position, color, in_calendar) VALUES ('Angefragt', 0, '#4a6fc2', 1), ('In Verhandlung', 1, '#9a6c0e', 1), ('Zugesagt', 2, '#1b8260', 1), ('Abgesagt', 3, '#b23a50', 0)");
 }
 do_login($username, $password);
 json_ok(['username' => $_SESSION['username'], 'role' => $_SESSION['role'], 'fullName' => $_SESSION['full_name'], 'csrf' => $_SESSION['csrf_token']]);
