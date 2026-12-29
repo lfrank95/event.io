@@ -1,3 +1,5 @@
+> Entwicklungsprotokoll bis zur ersten Veröffentlichung. Aufbau und Installation haben sich mit 0.1.0 geändert (ein Container) – aktuell ist die README.
+
 # event.org Kanban v2 - Docker-Aufbau mit echter Datenbankstruktur + WebSocket-Push
 
 ## Was neu ist gegenüber der IONOS-Version

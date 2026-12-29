@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>eventorg</Name>
+  <Repository>ghcr.io/lfrank95/event.io:latest</Repository>
+  <Registry>https://github.com/lfrank95/event.io/pkgs/container/event.io</Registry>
+  <Network>bridge</Network>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/lfrank95/event.io/issues</Support>
+  <Project>https://github.com/lfrank95/event.io</Project>
+  <Overview>Self-hosted Kanban board for managing event, permit and venue requests. Live multi-user editing, history and one-way CalDAV/CardDAV sync to your phone. Everything (database included) runs in this one container. On first start, open the web interface to create your admin account.</Overview>
+  <Category>Productivity:</Category>
+  <WebUI>http://[IP]:[PORT:80]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/lfrank95/event.io/main/docs/img/icon.png</Icon>
+  <ExtraParams>--stop-timeout=60</ExtraParams>
+  <Config Name="Port" Target="80" Default="6700" Mode="tcp" Description="Web interface" Type="Port" Display="always" Required="true" Mask="false">6700</Config>
+  <Config Name="Data" Target="/config" Default="/mnt/user/appdata/eventorg" Mode="rw" Description="Database, uploads and keys" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/eventorg</Config>
+  <Config Name="Backups" Target="/backups" Default="/mnt/user/backups/eventorg" Mode="rw" Description="Nightly backups (and one before each update); ideally on another pool" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/backups/eventorg</Config>
+  <Config Name="Time zone" Target="TZ" Default="Europe/Berlin" Mode="" Description="" Type="Variable" Display="always" Required="false" Mask="false">Europe/Berlin</Config>
+  <Config Name="Backup time" Target="BACKUP_TIME" Default="03:00" Mode="" Description="HH:MM" Type="Variable" Display="always" Required="false" Mask="false">03:00</Config>
+  <Config Name="Keep backups (days)" Target="BACKUP_KEEP_DAYS" Default="14" Mode="" Description="" Type="Variable" Display="always" Required="false" Mask="false">14</Config>
+  <Config Name="Public hostname" Target="PUBLIC_HOSTNAME" Default="" Mode="" Description="Only if reachable from the internet, without https://" Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Encryption key" Target="SETTINGS_ENC_KEY" Default="" Mode="" Description="Encrypts the stored DAV/mail passwords. Empty = generated on first start and kept in the data folder." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="Sync interval (s)" Target="SYNC_INTERVAL" Default="10" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">10</Config>
+  <Config Name="Full sync every (s)" Target="SYNC_FULL_EVERY" Default="900" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">900</Config>
+  <Config Name="Default event length (min)" Target="DAV_DEFAULT_DURATION" Default="60" Mode="" Description="For appointments without an end time" Type="Variable" Display="advanced" Required="false" Mask="false">60</Config>
+</Container>

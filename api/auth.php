@@ -101,6 +101,8 @@ function do_login(string $username, string $password, bool $rememberMe = false):
     return true;
 }
 
+function no_users_yet(): bool { return !db()->query('SELECT 1 FROM users LIMIT 1')->fetchColumn(); }
+
 const REMEMBER_COOKIE = 'remember_token';
 const REMEMBER_DAYS = 30;
 const REMEMBER_MAX_DAYS = 90; // feste Obergrenze, siehe Kommentar bei first_login_at im Schema
@@ -262,11 +264,10 @@ function do_logout(): void
 // Der WebSocket-Dienst (eigener Container) kennt keine PHP-Sitzung. Deshalb stellt die App
 // nach erfolgreichem Login ein kurzlebiges, signiertes Token aus (60s gueltig), das der
 // Browser beim Verbinden an den WebSocket-Dienst schickt; der Dienst laesst es von ws_verify.php
-// pruefen. Der Schluessel wird aus dem ohnehin vorhandenen DB-Passwort abgeleitet - keine neue
-// Einstellung in .env/docker-compose noetig.
+// pruefen.
 function ws_token_secret(): string
 {
-    return hash('sha256', 'kanban-ws-token|' . (getenv('DB_PASS') ?: 'dev'));
+    return hash('sha256', 'kanban-ws-token|' . app_secret());
 }
 function ws_token_make(string $username): string
 {

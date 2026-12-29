@@ -620,9 +620,8 @@ function move_city(PDO $pdo, string $old, string $new): void
     $pdo->prepare('DELETE FROM cities WHERE name = ?')->execute([$old]);
 }
 
-// Muss genau der Ordner sein, auf den in docker-compose.yml das Volume "uploads" zeigt - sonst fehlen die Dateien im Backup
-// und sind nach dem naechsten Container-Neubau weg.
-function uploads_base(): ?string { return realpath(__DIR__ . '/uploads') ?: null; }
+// Im Container /config/uploads: ausserhalb des Web-Ordners, dauerhaft und im Backup enthalten.
+function uploads_base(): ?string { return realpath(getenv('UPLOADS_DIR') ?: __DIR__ . '/uploads') ?: null; }
 function stored_path(string $stored): ?string
 {
     $base = uploads_base();
@@ -903,5 +902,6 @@ function assemble_full_state(PDO $pdo): array
         'cards' => $cardsOut,
         'cityData' => $cityDataOut,
         'settings' => $settings,
+        'version' => trim((string)@file_get_contents('/opt/eventorg/VERSION')) ?: 'dev',
     ];
 }

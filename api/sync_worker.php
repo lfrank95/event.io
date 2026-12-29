@@ -14,6 +14,10 @@ $fullEvery = max(60, (int)(getenv('SYNC_FULL_EVERY') ?: 900));
 $state = [];
 $say = fn(string $m) => fwrite(STDOUT, '[sync ' . date('H:i:s') . "] $m\n");
 $say("Start: Takt {$interval}s, voller Abgleich alle {$fullEvery}s");
+// Beim Start des Containers braucht die Datenbank ein paar Sekunden
+for ($i = 0; $i < 60; $i++) {
+    try { db(); break; } catch (PDOException $e) { sleep(1); }
+}
 try {
     $pdo = db();
     $askedAt = [];

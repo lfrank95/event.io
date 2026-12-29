@@ -8,7 +8,7 @@ os.chmod(DIR, 0o755)
 BASE = 'http://127.0.0.1:8800/'
 DAV = 'http://127.0.0.1:5232/u/'
 ENV = dict(os.environ, DB_HOST='127.0.0.1;port=3399', DB_NAME='kanban', DB_USER='kanban', DB_PASS='pw', WS_INTERNAL_URL='http://127.0.0.1:3001',
-           WS_NOTIFY_TOKEN='pw', NOTIFY_TOKEN='pw', SETTINGS_ENC_KEY='test', DAV_DEFAULT_DURATION='60', PHP_CLI_SERVER_WORKERS='10',
+           APP_SECRET='geheim', NOTIFY_TOKEN='geheim', SETTINGS_ENC_KEY='test', DAV_DEFAULT_DURATION='60', PHP_CLI_SERVER_WORKERS='10',
            APP_INTERNAL_URL='http://127.0.0.1:8801', SYNC_INTERVAL='2', SYNC_FULL_EVERY='60', no_proxy='127.0.0.1', NO_PROXY='127.0.0.1')
 procs = {}
 

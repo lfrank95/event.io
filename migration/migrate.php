@@ -30,7 +30,7 @@ if (!is_array($old)) {
     exit(1);
 }
 
-require_once __DIR__ . '/../html/db.php';
+require_once '/var/www/html/db.php';
 $pdo = db();
 $pdo->beginTransaction();
 

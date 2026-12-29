@@ -100,7 +100,11 @@ def einstellungen():
 def zeitraum():
     "Show-Zeitraum im Kalender"
     cid, _ = c.card('Zeit'); m = time.strftime('%Y-%m'); c.create('show_date', card_id=cid, mode='range', date=m + '-10', end_date=m + '-11'); p = login(); p.click('[data-view=calendar]'); p.wait_for_timeout(400); d = p.evaluate("[...document.querySelectorAll('#calendar-view *')].filter(e=>e.children.length===0&&/Zeitraum/.test(e.textContent)).map(e=>{let n=e;while(n&&!/^\\s*\\d{1,2}\\b/.test(n.textContent))n=n.parentElement;return parseInt(n.textContent)})"); check('10. und 11., nicht einen Tag frueher', d == [10, 11], d); done(p)
+def ersteinrichtung():
+    "Frische Installation: Admin im Browser anlegen"
+    sql('delete from users'); p = br.new_context().new_page(); p.goto(BASE); p.wait_for_timeout(600); check('Einrichtung wird angeboten', 'Admin-Zugang' in p.inner_text('#login-form')); p.fill('#login-username', 'chef'); p.fill('#login-password', 'geheim123'); p.fill('#login-password2', 'anders'); p.click('#login-form button[type=submit]'); p.wait_for_timeout(300); check('Tippfehler im Passwort faellt auf', 'verschieden' in p.inner_text('#login-error'))
+    p.fill('#login-password2', 'geheim123'); p.click('#login-form button[type=submit]'); p.wait_for_selector('.column'); check('Admin angelegt und angemeldet', sql('select username,role from users') == 'chef\tadmin'); done(p)
 def js():
     "JavaScript-Fehler"
     check('keine', not errors, errors)
-run([aufgaben, termine, kontakte, schliessen, stadt, ids, zwei_nutzer, sperre, verbindung, dateien, board, neu, nachladen, start, einstellungen, zeitraum, sitzung, js])
+run([aufgaben, termine, kontakte, schliessen, stadt, ids, zwei_nutzer, sperre, verbindung, dateien, board, neu, nachladen, start, einstellungen, zeitraum, sitzung, ersteinrichtung, js])

@@ -21,7 +21,7 @@ function db(): PDO
         $user = getenv('DB_USER') ?: 'kanban';
         $pass = getenv('DB_PASS') ?: '';
         $pdo = new PDO(
-            "mysql:host=$host;dbname=$name;charset=utf8mb4",
+            (getenv('DB_SOCKET') ? 'mysql:unix_socket=' . getenv('DB_SOCKET') : "mysql:host=$host") . ";dbname=$name;charset=utf8mb4",
             $user,
             $pass,
             [
@@ -33,6 +33,14 @@ function db(): PDO
         ensure_schema($pdo);
     }
     return $pdo;
+}
+
+// Gemeinsames Geheimnis von App, WebSocket-Relay und Sync-Dienst; erzeugt der Container beim ersten Start selbst
+function app_secret(): string
+{
+    $s = getenv('APP_SECRET') ?: '';
+    if ($s === '') throw new RuntimeException('APP_SECRET fehlt.');
+    return $s;
 }
 
 function json_error(string $message, int $code = 400, array $extra = []): void
@@ -75,7 +83,7 @@ function notify_change(string $type, array $payload): void
     $ctx = stream_context_create([
         'http' => [
             'method' => 'POST',
-            'header' => "Content-Type: application/json\r\n" . (($t = getenv('WS_NOTIFY_TOKEN') ?: getenv('DB_PASS')) ? "X-Notify-Token: $t\r\n" : ''),
+            'header' => "Content-Type: application/json\r\n" . (($t = app_secret()) ? "X-Notify-Token: $t\r\n" : ''),
             'content' => $body,
             'timeout' => 1.5, // absichtlich kurz - darf den eigentlichen Request nie spuerbar verzoegern
             'ignore_errors' => true,

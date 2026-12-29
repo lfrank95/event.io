@@ -12,7 +12,7 @@ if (empty($_SESSION['user_id'])) {
 }
 if (!empty($_SESSION['user_id']) && !refresh_session_user()) { $_SESSION = []; session_destroy(); }
 if (empty($_SESSION['user_id'])) {
-    json_error('Keine aktive Sitzung.', 401);
+    json_error('Keine aktive Sitzung.', 401, ['setup' => no_users_yet()]);
 }
 
 json_ok([

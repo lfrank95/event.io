@@ -2,7 +2,8 @@
 declare(strict_types=1);
 
 // Legt einen Benutzer an (auch fuer den allerersten Admin nutzbar).
-// Benutzung: docker compose exec app php /var/www/html/../migration/create_user.php <benutzername> <passwort> [admin|user]
+// Den ersten Admin legt man im Browser an. Dieses Skript hilft, wenn sich niemand mehr anmelden kann (Passwort neu setzen):
+// docker exec -u www-data eventorg php /opt/eventorg/create_user.php <benutzername> <passwort> [admin|user]
 
 if ($argc < 3) {
     fwrite(STDERR, "Benutzung: php create_user.php <benutzername> <passwort> [admin|user]\n");
@@ -15,7 +16,7 @@ if (!in_array($role, ['admin', 'user'], true)) {
     exit(1);
 }
 
-require_once __DIR__ . '/../html/db.php';
+require_once '/var/www/html/db.php';
 $pdo = db();
 $hash = password_hash($password, PASSWORD_DEFAULT);
 $stmt = $pdo->prepare('INSERT INTO users (username, full_name, password_hash, role) VALUES (?, ?, ?, ?)

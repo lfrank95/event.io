@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 // Wird NUR vom WebSocket-Dienst (intern) aufgerufen: prueft ein kurzlebiges Anmelde-Token.
+require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/auth.php';
 header('Content-Type: application/json');
 header('Cache-Control: no-store');

@@ -253,7 +253,7 @@ setInterval(() => {
   for (const [key, l] of [...locks]) if (now - l.ts > LOCK_TTL_MS) releaseLock(key);
 }, 15000);
 
-server.listen(PORT, () => {
+server.listen(PORT, process.env.WS_HOST || undefined, () => {
   console.log(`WebSocket-Relay laeuft auf Port ${PORT}`);
 });
 

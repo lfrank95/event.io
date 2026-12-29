@@ -947,7 +947,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   <form id="login-form" class="login-box">
     <img src="logo.png" alt="" class="login-logo-big">
     <div class="login-brand-text">event<span class="brand-accent">.org</span></div>
-    <p class="login-sub">Melde dich an, um fortzufahren</p>
+    <p class="login-sub" id="login-hint">Melde dich an, um fortzufahren</p>
     <label>Benutzername
       <input type="text" id="login-username" autocomplete="username" required autofocus>
     </label>
@@ -1596,6 +1596,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     return renewing;
   }
   let appStarted = false;
+  let appVersion = '';
   function showReLogin() {
     if (!appStarted) return;
     document.getElementById('login-error').textContent = 'Deine Sitzung ist abgelaufen – bitte neu anmelden. Deine Eingaben bleiben erhalten.';
@@ -1607,7 +1608,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   async function apiCall(action, opts = {}) {
     try { return await apiCallOnce(action, opts); }
     catch (e) {
-      if (action === 'login' || action === 'me' || !(e.status === 401 || e.csrf)) throw e;
+      if (['login', 'me', 'setup'].includes(action) || !(e.status === 401 || e.csrf)) throw e;
       if (await renewSession()) return apiCallOnce(action, opts);
       const err = new Error('Sitzung abgelaufen – bitte neu anmelden, dann nochmal speichern.');
       err.auth = true; throw err;
@@ -1626,7 +1627,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     try {
       // login/me sind eigene, kleine PHP-Dateien (brauchen keine bestehende Sitzung bzw.
       // pruefen genau die) statt Teil von api.php, das eine Sitzung immer voraussetzt.
-      const url = (action === 'login' || action === 'me') ? action + '.php' : 'api.php?action=' + action;
+      const url = ['login', 'me', 'setup'].includes(action) ? action + '.php' : 'api.php?action=' + action;
       res = await fetch(url, {
         method, headers, credentials: 'same-origin', cache: 'no-store',
         body: body ? JSON.stringify(body, replacer) : undefined,
@@ -1654,6 +1655,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       err.status = res.status;
       if (data.conflict || res.status === 409) { err.conflict = true; err.currentValue = data.current_value; }
       if (data.csrf) err.csrf = true;
+      if (data.setup) err.setup = true;
       throw err;
     }
     return data;
@@ -5836,7 +5838,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     accountSection.className = 'settings-section';
     accountSection.innerHTML = `
       <h3>Account</h3>
-      <span class="hint">Angemeldet als <strong>${escapeHtml(currentFullName || currentUsername || '')}</strong> (${currentUserRole === 'admin' ? 'Admin' : 'Nutzer'}).</span>
+      <span class="hint">Angemeldet als <strong>${escapeHtml(currentFullName || currentUsername || '')}</strong> (${currentUserRole === 'admin' ? 'Admin' : 'Nutzer'}). event.org ${escapeHtml(appVersion)}</span>
       <div class="settings-row-actions">
         <button type="button" class="btn-ghost" id="logout-btn">Abmelden</button>
       </div>`;
@@ -6490,6 +6492,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     state.columns = deepMergeInPlace(state.columns, data.columns || []);
     state.cards = deepMergeInPlace(state.cards, data.cards || []);
     deepMergeInPlace(cityData, cities);
+    appVersion = data.version || '';
     const s = data.settings || {};
     orgName = s.org_name || orgName;
     portfolioLink = s.portfolio_link || '';
@@ -6541,7 +6544,10 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     const errEl = document.getElementById('login-error');
     errEl.textContent = '';
     try {
-      const data = await apiCall('login', { method: 'POST', body: { username, password, rememberMe } });
+      if (setupMode && password !== document.getElementById('login-password2').value) throw new Error('Die beiden Passwörter sind verschieden.');
+      const data = setupMode ? await apiCall('setup', { method: 'POST', body: { username, password } })
+        : await apiCall('login', { method: 'POST', body: { username, password, rememberMe } });
+      if (setupMode) setSetupMode(false);
       document.getElementById('login-password').value = '';
       if (appStarted && data.username !== currentUsername) { location.reload(); return; } // anderer Nutzer: sauber neu starten
       csrfToken = data.csrf;
@@ -6553,6 +6559,23 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     }
   });
 
+  // Ganz frische Installation: dieselbe Maske legt den ersten Admin an
+  let setupMode = false;
+  function setSetupMode(on) {
+    setupMode = on;
+    const pw = document.getElementById('login-password');
+    let again = document.getElementById('login-password2-label');
+    if (on && !again) {
+      again = pw.closest('label').cloneNode(true); again.id = 'login-password2-label';
+      again.firstChild.textContent = 'Passwort wiederholen';
+      again.querySelector('input').id = 'login-password2';
+      pw.closest('label').after(again);
+    } else if (!on && again) again.remove();
+    pw.autocomplete = on ? 'new-password' : 'current-password';
+    document.getElementById('login-remember-me').closest('label').classList.toggle('hidden', on);
+    document.querySelector('#login-form button[type=submit]').textContent = on ? 'Admin-Zugang anlegen' : 'Anmelden';
+    document.getElementById('login-hint').textContent = on ? 'Willkommen! Lege deinen Admin-Zugang an (Passwort mind. 8 Zeichen).' : 'Melde dich an, um fortzufahren';
+  }
   (async function tryResumeSession() {
     try {
       const data = await apiCall('me');
@@ -6561,6 +6584,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       document.getElementById('current-username-display').textContent = currentFullName;
       startApp();
     } catch (e) {
+      if (e.setup) setSetupMode(true);
       loginScreen.classList.remove('hidden');
       appShellEl.classList.add('hidden');
     }

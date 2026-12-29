@@ -23,37 +23,59 @@
 - **Nightly backups** (database dump + uploads) to a configurable directory, with retention.
 - Installable as a **PWA**.
 
-## Architecture
+## Installation
 
-| Service  | Purpose                                              |
-|----------|------------------------------------------------------|
-| `db`     | MariaDB 11                                           |
-| `app`    | PHP 8.2 / Apache — API and frontend (port **6700**)  |
-| `ws`     | Node.js WebSocket relay for live updates             |
-| `sync`   | CalDAV/CardDAV sync worker                           |
-| `backup` | Scheduled database and upload backups                |
+Everything, database included, runs in a single container.
 
-## Quick start
+**Docker**
 
 ```bash
-cp .env.example .env      # set real passwords and a SETTINGS_ENC_KEY
-docker compose up -d --build
+docker run -d --name eventorg --restart unless-stopped --stop-timeout 60 \
+  -p 6700:80 -e TZ=Europe/Berlin \
+  -v /path/to/config:/config -v /path/to/backups:/backups \
+  ghcr.io/lfrank95/event.io:latest
 ```
 
-Then open `http://<host>:6700`. Create the first user:
+**Docker Compose:** download [`docker-compose.yml`](docker-compose.yml) and run `docker compose up -d`.
+
+**Unraid:** in the Unraid terminal, fetch the template once, then add the container via *Docker → Add Container → Template → eventorg*:
 
 ```bash
-docker compose exec app php /var/www/migration/create_user.php <name> <password> admin
+wget -O /boot/config/plugins/dockerMan/templates-user/my-eventorg.xml \
+  https://raw.githubusercontent.com/lfrank95/event.io/main/unraid/eventorg.xml
 ```
 
-All configurable values (paths, keys, times, intervals) are set via `.env` — see `.env.example`.
+Then open `http://<host>:6700` and create your admin account. Do this right away: until it exists, anyone who can reach the page can create it.
+
+| Path / variable | Default | Purpose |
+|---|---|---|
+| `/config` | – | Database, uploads, keys |
+| `/backups` | `/config/backups` | Nightly backups; ideally on another disk |
+| `TZ` | `Europe/Berlin` | Time zone |
+| `BACKUP_TIME`, `BACKUP_KEEP_DAYS` | `03:00`, `14` | When to back up, how long to keep |
+| `PUBLIC_HOSTNAME` | – | Set when the app is reachable from the internet |
+| `SETTINGS_ENC_KEY` | generated | Encrypts stored DAV/mail passwords; set it yourself to keep it apart from the data |
+| `SYNC_INTERVAL`, `SYNC_FULL_EVERY` | `10`, `900` | DAV sync: seconds between checks / full comparisons |
+| `DAV_DEFAULT_DURATION` | `60` | Minutes for appointments without an end time |
+
+## Backups and updates
+
+- A backup runs every night, and automatically before a new app or database version starts for the first time. If that backup fails, the container stops without touching the data.
+- Back up now: `docker exec eventorg backup once`
+- List backups: `docker exec -it eventorg restore`
+- Restore one: `docker exec -it eventorg restore kanban-db-….sql.gz`
+- `/config/keys.env` is **not** part of the backups. Without it, everything can be restored except the stored DAV and mail passwords, which then have to be entered again.
+- Forgot the password? `docker exec -u www-data eventorg php /opt/eventorg/create_user.php <name> <new password> admin`
 
 ## Notes
 
-- `db/schema.sql` runs only on first database initialisation. Later schema changes are applied automatically on startup (`api/schema.php`).
 - The DAV calendar and address book must be dedicated to this app: anything else in them is deleted.
-- Do not commit `.env`; it is git-ignored.
-- The detailed development log (in German) is in [`docs/CHANGELOG.de.md`](docs/CHANGELOG.de.md).
+- For access from the internet, put it behind a reverse proxy or tunnel with HTTPS.
+
+## Under the hood
+
+One Debian-based image runs MariaDB 11.8 (local socket only, no network port), Apache/PHP, a Node.js WebSocket relay, the DAV sync worker
+and the backup job, supervised by `supervisord`. The image is rebuilt monthly for security updates.
 
 ## Tests
 
@@ -64,4 +86,7 @@ in a temporary directory:
 # needs: mariadb-server, php (pdo_mysql, curl, xml), node, and
 pip install -r tests/requirements.txt && playwright install chromium
 bash tests/run.sh
+
+# the finished image
+docker build -t eventorg:test . && python3 tests/test_container.py eventorg:test
 ```
