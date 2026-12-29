@@ -10,6 +10,7 @@ kanban_session_start();
 if (empty($_SESSION['user_id'])) {
     try_remember_login(); // "Angemeldet bleiben"-Cookie pruefen, bevor aufgegeben wird
 }
+if (!empty($_SESSION['user_id']) && !refresh_session_user()) { $_SESSION = []; session_destroy(); }
 if (empty($_SESSION['user_id'])) {
     json_error('Keine aktive Sitzung.', 401);
 }

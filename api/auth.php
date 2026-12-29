@@ -16,6 +16,7 @@ function is_https(): bool
 function kanban_session_start(): void
 {
     if (session_status() === PHP_SESSION_NONE) {
+        ini_set('session.gc_maxlifetime', '43200');   // 12 Stunden Leerlauf statt 24 Minuten
         session_set_cookie_params([
             'httponly' => true,
             'samesite' => 'Lax',
@@ -33,8 +34,10 @@ function require_login(): void
 {
     kanban_session_start();
     if (empty($_SESSION['user_id'])) {
-        try_remember_login(); // siehe unten - "Angemeldet bleiben"-Cookie pruefen, bevor aufgegeben wird
+        try_remember_login(); // "Angemeldet bleiben"-Cookie pruefen, bevor aufgegeben wird
     }
+    // Benutzer jedes Mal frisch nachschlagen: geloeschte Zugaenge sind sofort draussen, neue Rollen gelten sofort.
+    if (!empty($_SESSION['user_id']) && !refresh_session_user()) { $_SESSION = []; session_destroy(); }
     if (empty($_SESSION['user_id'])) {
         json_error('Nicht angemeldet.', 401);
     }
@@ -43,27 +46,36 @@ function require_login(): void
     if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET') {
         $sent = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '';
         if (empty($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], $sent)) {
-            json_error('Ungueltiges CSRF-Token.', 403);
+            json_error('Ungueltiges CSRF-Token.', 403, ['csrf' => true]);
         }
     }
+    // Sitzung sofort wieder freigeben: PHP sperrt sie sonst bis zum Ende der Anfrage, und eine langsame Anfrage
+    // (Mailversand, Verbindungstest) haelt alle anderen desselben Nutzers auf. $_SESSION bleibt lesbar.
+    session_write_close();
 }
 
-function current_username(): string
+// false = Benutzer gibt es nicht mehr oder das Passwort wurde seit der Anmeldung geaendert
+function refresh_session_user(): bool
 {
-    kanban_session_start();
-    return $_SESSION['username'] ?? '';
+    $st = db()->prepare('SELECT username, role, full_name, password_hash FROM users WHERE id = ?');
+    $st->execute([$_SESSION['user_id']]);
+    $u = $st->fetch();
+    if (!$u) return false;
+    $mark = substr(hash('sha256', $u['password_hash']), 0, 16);
+    if (isset($_SESSION['pw_mark']) && $_SESSION['pw_mark'] !== $mark) return false;
+    $_SESSION['pw_mark'] = $mark;
+    $_SESSION['username'] = $u['username'];
+    $_SESSION['role'] = $u['role'] ?: 'user';
+    $_SESSION['full_name'] = $u['full_name'];
+    return true;
 }
 
-function current_user_role(): string
-{
-    kanban_session_start();
-    return $_SESSION['role'] ?? 'user';
-}
+function current_username(): string { return $_SESSION['username'] ?? ''; }
+function current_user_role(): string { return $_SESSION['role'] ?? 'user'; }
 
 function require_admin(): void
 {
-    require_login();
-    if (current_user_role() !== 'admin') {
+    if (current_user_role() !== 'admin') {   // require_login() lief bereits am Anfang von api.php
         json_error('Nur fuer Admins.', 403);
     }
 }
@@ -151,7 +163,7 @@ function try_remember_login(): void
     if (!$cookie || strpos($cookie, ':') === false) return;
     [$selector, $validator] = explode(':', $cookie, 2);
 
-    $stmt = db()->prepare('SELECT id, user_id, validator_hash, expires_at, first_login_at FROM remember_tokens WHERE selector = ?');
+    $stmt = db()->prepare('SELECT id, user_id, validator_hash, prev_validator_hash, rotated_at, expires_at, first_login_at FROM remember_tokens WHERE selector = ?');
     $stmt->execute([$selector]);
     $row = $stmt->fetch();
     if (!$row) return; // unbekannter Selector - Cookie ignorieren, aber nicht als Angriff werten
@@ -163,7 +175,12 @@ function try_remember_login(): void
         return;
     }
 
-    if (!hash_equals($row['validator_hash'], hash('sha256', $validator))) {
+    // Mehrere Anfragen gleichzeitig (Seite + Bilder + WebSocket) kommen alle mit demselben Cookie an. Die erste tauscht den
+    // Code aus, die uebrigen duerfen den vorigen noch 60 Sekunden benutzen - das ist kein Diebstahl.
+    $given = hash('sha256', $validator);
+    $isPrev = !hash_equals($row['validator_hash'], $given) && $row['prev_validator_hash'] && hash_equals($row['prev_validator_hash'], $given)
+        && $row['rotated_at'] && strtotime($row['rotated_at']) > time() - 60;
+    if (!$isPrev && !hash_equals($row['validator_hash'], $given)) {
         // Der Selector war bekannt, aber der Validator passt nicht mehr - das bedeutet, ein
         // BEREITS ROTIERTES (also schon einmal benutztes) Cookie wurde hier nochmal
         // vorgelegt. Das ist das eigentliche Diebstahl-Warnsignal des Verfahrens: der
@@ -187,15 +204,17 @@ function try_remember_login(): void
     $_SESSION['full_name'] = $user['full_name'];
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 
+    if ($isPrev) return;   // Code wurde gerade eben schon ausgetauscht
     $newValidator = bin2hex(random_bytes(33));
     // Verlaengerung nie ueber die feste 90-Tage-Obergrenze hinaus, egal wie oft
     // zwischendurch genutzt wird.
     $slidingExpiry = time() + REMEMBER_DAYS * 86400;
     $hardCap = strtotime($row['first_login_at']) + REMEMBER_MAX_DAYS * 86400;
     $newExpiresAt = date('Y-m-d H:i:s', min($slidingExpiry, $hardCap));
-    db()->prepare('UPDATE remember_tokens SET validator_hash = ?, expires_at = ? WHERE id = ?')
-        ->execute([hash('sha256', $newValidator), $newExpiresAt, $row['id']]);
-    set_remember_cookie($selector, $newValidator);
+    // Nur wer den aktuellen Code wirklich noch vorfindet, tauscht aus (gleichzeitige Anfragen)
+    $upd = db()->prepare('UPDATE remember_tokens SET prev_validator_hash = validator_hash, rotated_at = ?, validator_hash = ?, expires_at = ? WHERE id = ? AND validator_hash = ?');
+    $upd->execute([date('Y-m-d H:i:s'), hash('sha256', $newValidator), $newExpiresAt, $row['id'], $given]);
+    if ($upd->rowCount() === 1) set_remember_cookie($selector, $newValidator);
 }
 
 // Bremst wiederholte Anmeldeversuche aus: pro Benutzername UND pro IP-Adresse getrennt

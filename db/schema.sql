@@ -107,9 +107,7 @@ CREATE TABLE IF NOT EXISTS contacts (
   notes TEXT,
   pinned TINYINT(1) NOT NULL DEFAULT 0,
   position INT NOT NULL DEFAULT 0,
-  carddav_uid VARCHAR(255) DEFAULT NULL,
   carddav_synced_at DATETIME DEFAULT NULL,
-  synced_hash VARCHAR(64) DEFAULT NULL,
   version INT NOT NULL DEFAULT 1,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   FOREIGN KEY (section_id) REFERENCES sections(id) ON DELETE CASCADE,
@@ -148,9 +146,7 @@ CREATE TABLE IF NOT EXISTS appointments (
   linked_task_id INT DEFAULT NULL,
   pinned TINYINT(1) NOT NULL DEFAULT 0,
   position INT NOT NULL DEFAULT 0,
-  caldav_uid VARCHAR(255) DEFAULT NULL,
   caldav_synced_at DATETIME DEFAULT NULL,
-  synced_hash VARCHAR(64) DEFAULT NULL,
   version INT NOT NULL DEFAULT 1,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   FOREIGN KEY (section_id) REFERENCES sections(id) ON DELETE CASCADE,
@@ -246,16 +242,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
   INDEX idx_audit_created (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Wird ein Kontakt/Termin geloescht, der bereits eine CalDAV/CardDAV-UID hatte, muss diese
--- eine Datei auch auf dem externen Server geloescht werden - die Zeile selbst existiert
--- dann aber schon nicht mehr, um die UID daraus neu zu berechnen. Deshalb hier kurz
--- gemerkt, bis der naechste Sync-Lauf die Loeschung auf dem Server nachgeholt hat.
-CREATE TABLE IF NOT EXISTS pending_dav_deletions (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  type ENUM('caldav', 'carddav') NOT NULL,
-  uid VARCHAR(255) NOT NULL,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+-- Weitere Tabellen (dav_objects, dav_state, create_keys, schema_version) legt die App selbst an - siehe api/schema.php.
 
 -- Einstellungen: genau eine Zeile, wie der alte app_state - aber jetzt NUR noch fuer
 -- wirklich globale, selten gleichzeitig bearbeitete Einstellungen (kein Konflikt-Risiko wie
@@ -267,8 +254,7 @@ CREATE TABLE IF NOT EXISTS settings (
   mail_template TEXT,
   sync_config JSON,
   sort_mode VARCHAR(30) DEFAULT 'manual',
-  audit_log_enabled TINYINT(1) NOT NULL DEFAULT 1,
-  cron_last_run JSON
+  audit_log_enabled TINYINT(1) NOT NULL DEFAULT 1
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 INSERT IGNORE INTO settings (id) VALUES (1);
 

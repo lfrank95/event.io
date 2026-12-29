@@ -26,6 +26,7 @@ const PATCHABLE_FIELDS = [
     'custom_fields' => ['name', 'value', 'type', 'pinned', 'position'],
     'show_dates' => ['mode', 'date', 'end_date', 'dates', 'pinned', 'position'],
     'columns_tbl' => ['title', 'position', 'color'],
+    'files' => ['name', 'position'],
 ];
 // Oeffentlicher Feldname (aus v1, von der Oberflaeche verwendet) -> tatsaechlicher
 // Datenbank-Spaltenname. Nur dort noetig, wo sich die Namen unterscheiden.
@@ -45,18 +46,9 @@ function resolve_column(string $table, string $publicField): string
 }
 // Welche Tabellen ueberhaupt per generischem "delete" geloescht werden duerfen (Kaskaden
 // uebernimmt die Datenbank selbst - siehe FOREIGN KEY ... ON DELETE CASCADE im Schema).
-const DELETABLE_TABLES = ['cards', 'sections', 'contacts', 'contact_phones', 'contact_emails', 'appointments', 'checklist_items', 'custom_fields', 'files', 'show_dates', 'show_date_entries'];
+const DELETABLE_TABLES = ['columns_tbl', 'cards', 'sections', 'contacts', 'contact_phones', 'contact_emails', 'appointments', 'checklist_items', 'custom_fields', 'files', 'show_dates', 'show_date_entries'];
 
 // ---------- Show-Termine: genaue Einzeltermine (Datum + Uhrzeit) als JSON in show_dates.dates_json ----------
-// Die Spalte wird bei Bedarf automatisch angelegt (bestehende Datenbanken brauchen keine manuelle Migration).
-function ensure_show_dates_column(PDO $pdo): void
-{
-    static $done = false;
-    if ($done) return;
-    $has = $pdo->query("SHOW COLUMNS FROM show_dates LIKE 'dates_json'")->fetch();
-    if (!$has) $pdo->exec('ALTER TABLE show_dates ADD COLUMN dates_json TEXT NULL');
-    $done = true;
-}
 function norm_show_dates($v): array
 {
     $out = [];
@@ -95,7 +87,8 @@ try {
             }
             try {
                 $mailer = new SmtpMailer($smtp['server'], (int)($smtp['port'] ?: 587), $smtp['username'], $smtp['password']);
-                $mailer->send($to, $toName, $smtp['senderEmail'], $smtp['senderName'] ?? $smtp['senderEmail'], $subject, $html);
+                $mailer->send($to, $toName, $smtp['senderEmail'], $smtp['senderName'] ?? $smtp['senderEmail'], $subject, $html,
+                    (string)$smtp['senderEmail'], mail_invitation($pdo, (int)($body['card_id'] ?? 0)));
             } catch (Throwable $e) {
                 json_error('Mail konnte nicht gesendet werden: ' . $e->getMessage());
             }
@@ -137,7 +130,7 @@ try {
             $targetId = (int)($body['id'] ?? 0);
             if ($targetId === (int)$_SESSION['user_id']) json_error('Der eigene Benutzer kann nicht entfernt werden.', 400);
             $pdo->prepare('DELETE FROM users WHERE id = ?')->execute([$targetId]);
-            log_audit($pdo, $username, 'users', (string)$targetId, 'ganzer Benutzer', 'deleted', null, null);
+            log_audit($pdo, $username, 'users', (string)$targetId, 'ganzer Benutzer', 'deleted', null, null);   // laufende Sitzungen enden mit der naechsten Anfrage
             json_ok(['status' => 'ok']);
             break;
 
@@ -173,6 +166,7 @@ try {
             $newPassword = (string)($body['password'] ?? '');
             if (strlen($newPassword) < 8) json_error('Passwort muss mindestens 8 Zeichen haben.', 400);
             $pdo->prepare('UPDATE users SET password_hash = ? WHERE id = ?')->execute([password_hash($newPassword, PASSWORD_DEFAULT), $targetId]);
+            $pdo->prepare('DELETE FROM remember_tokens WHERE user_id = ?')->execute([$targetId]);   // alle Geraete muessen sich neu anmelden
             json_ok(['status' => 'ok']);
             break;
 
@@ -220,13 +214,12 @@ try {
             $column = resolve_column($table, $field);
             $pdo->beginTransaction();
             if ($table === 'show_dates' && $field === 'dates') {
-                ensure_show_dates_column($pdo);
                 $st = $pdo->prepare('SELECT dates_json FROM show_dates WHERE id = ? FOR UPDATE');
                 $st->execute([$id]);
                 $row = $st->fetch();
                 if (!$row) { $pdo->rollBack(); json_error('Der Eintrag existiert nicht mehr (wurde inzwischen geloescht).', 404); }
                 $cur = current_show_dates($pdo, $id, $row['dates_json']);
-                if (json_encode($cur) !== json_encode(norm_show_dates($expectedOld))) {
+                if (json_encode($cur) !== json_encode(norm_show_dates($expectedOld)) && json_encode($cur) !== json_encode(norm_show_dates($newValue))) {
                     $pdo->rollBack();
                     json_error('Der Wert wurde inzwischen von anderer Seite geaendert.', 409, ['current_value' => $cur]);
                 }
@@ -238,9 +231,12 @@ try {
                 json_ok(['status' => 'ok']);
                 break;
             }
-            $result = cas_update($pdo, $table, $id, $column, [$column], $expectedOld, $newValue);
+            $result = cas_update($pdo, $table, $id, $column, $expectedOld, $newValue);
             if ($result['status'] === 'ok') {
+                $newValue = $result['value'];   // einheitliche Form - so sehen ihn auch die anderen Browser
                 log_audit($pdo, $username, $table, (string)$id, $field, 'changed', $expectedOld, $newValue);
+            } elseif ($result['status'] === 'conflict') {
+                log_audit($pdo, $username, $table, (string)$id, $field, 'conflict', $result['current_value'], $newValue);
             }
             $pdo->commit();
             if ($result['status'] === 'conflict') {
@@ -275,10 +271,8 @@ try {
             $allowed = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'txt'];
             if (!in_array($ext, $allowed, true)) json_error('Dateityp nicht erlaubt.');
 
-            $uploadsBase = realpath(__DIR__ . '/../uploads') ?: (function () {
-                mkdir(__DIR__ . '/../uploads', 0755, true);
-                return realpath(__DIR__ . '/../uploads');
-            })();
+            $uploadsBase = uploads_base();
+            if (!$uploadsBase) json_error('Upload-Ordner fehlt auf dem Server.', 500);
             $subdir = date('Y') . '/' . date('m');
             $targetDir = $uploadsBase . '/' . $subdir;
             if (!is_dir($targetDir)) mkdir($targetDir, 0755, true);
@@ -286,6 +280,8 @@ try {
             if (!move_uploaded_file($f['tmp_name'], $uploadsBase . '/' . $storedFilename)) {
                 json_error('Datei konnte nicht gespeichert werden.');
             }
+            $chk = $pdo->prepare('SELECT 1 FROM sections WHERE id = ?'); $chk->execute([$sectionId]);
+            if (!$chk->fetchColumn()) { @unlink($uploadsBase . '/' . $storedFilename); json_error('Die Sektion existiert nicht (mehr).', 404); }
             $stmt = $pdo->prepare('INSERT INTO files (section_id, name, stored_filename, position) VALUES (?, ?, ?, ?)');
             $stmt->execute([$sectionId, $f['name'], $storedFilename, (int)($_POST['position'] ?? 0)]);
             $id = (int)$pdo->lastInsertId();
@@ -301,11 +297,8 @@ try {
             $stmt->execute([$fileId]);
             $row = $stmt->fetch();
             if (!$row) json_error('Datei nicht gefunden.', 404);
-            $uploadsBase = realpath(__DIR__ . '/../uploads');
-            $target = $uploadsBase ? realpath($uploadsBase . '/' . $row['stored_filename']) : false;
-            if (!$uploadsBase || !$target || strpos($target, $uploadsBase) !== 0 || !is_file($target)) {
-                json_error('Datei nicht gefunden.', 404);
-            }
+            $target = stored_path($row['stored_filename']);
+            if (!$target) json_error('Datei nicht gefunden.', 404);
             $ext = strtolower(pathinfo($target, PATHINFO_EXTENSION));
             $mimeMap = [
                 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png',
@@ -314,7 +307,7 @@ try {
             ];
             $inline = !empty($_GET['inline']);
             header('Content-Type: ' . ($mimeMap[$ext] ?? 'application/octet-stream'));
-            header('Content-Disposition: ' . ($inline ? 'inline' : 'attachment') . '; filename="' . basename($row['name']) . '"');
+            header('Content-Disposition: ' . ($inline ? 'inline' : 'attachment') . '; filename="' . preg_replace('/[^\x20-\x7E]|["\\\\]/', '_', basename($row['name'])) . '"; filename*=UTF-8\'\'' . rawurlencode(basename($row['name'])));
             header('Content-Length: ' . filesize($target));
             readfile($target);
             exit;
@@ -325,33 +318,17 @@ try {
             $table = $body['table'] ?? '';
             $id = (int)($body['id'] ?? 0);
             if (!in_array($table, DELETABLE_TABLES, true)) json_error("Tabelle '$table' ist nicht loeschbar.", 400);
-            if ($table === 'files') {
-                // Vor dem Loeschen der Datenbank-Zeile den Dateinamen merken, um danach auch
-                // die physische Datei aufzuraeumen - sonst blieben verwaiste Dateien liegen.
-                $stmt = $pdo->prepare('SELECT stored_filename FROM files WHERE id = ?');
-                $stmt->execute([$id]);
-                $row = $stmt->fetch();
-                if ($row) {
-                    $uploadsBase = realpath(__DIR__ . '/../uploads');
-                    $target = $uploadsBase ? realpath($uploadsBase . '/' . $row['stored_filename']) : false;
-                    if ($target && strpos($target, $uploadsBase) === 0 && is_file($target)) @unlink($target);
-                }
+            if ($table === 'columns_tbl') {
+                $st = $pdo->prepare('SELECT (SELECT COUNT(*) FROM cards WHERE column_id = ?) + (SELECT COUNT(*) FROM cities ci WHERE ci.column_id = ? AND NOT EXISTS (SELECT 1 FROM cards c WHERE c.city_name = ci.name))');
+                $st->execute([$id, $id]);
+                if ((int)$st->fetchColumn() > 0) json_error('Die Spalte enthält noch Städte oder Plätze - erst verschieben oder löschen.', 400);
             }
-            // Hatte der geloeschte Kontakt/Termin bereits eine CalDAV/CardDAV-UID, muss die
-            // zugehoerige Datei auch auf dem externen Server verschwinden - da die Zeile
-            // gleich weg ist, wird die UID hier vorher gemerkt (siehe pending_dav_deletions).
-            if ($table === 'contacts' || $table === 'appointments') {
-                $col = $table === 'contacts' ? 'carddav_uid' : 'caldav_uid';
-                $type = $table === 'contacts' ? 'carddav' : 'caldav';
-                $stmt = $pdo->prepare("SELECT `$col` AS uid FROM `$table` WHERE id = ?");
-                $stmt->execute([$id]);
-                $row = $stmt->fetch();
-                if ($row && $row['uid']) {
-                    $pdo->prepare('INSERT INTO pending_dav_deletions (type, uid) VALUES (?, ?)')->execute([$type, $row['uid']]);
-                }
-            }
+            // Dateien auf der Platte erst entfernen, wenn die Zeilen wirklich weg sind (auch bei ganzen Sektionen/Karten)
+            $stored = stored_files_below($pdo, $table, $id);
+            // DAV: nichts vorzumerken - der Sync-Dienst vergleicht Soll und Ist und loescht, was es hier nicht mehr gibt.
             $pdo->prepare("DELETE FROM `$table` WHERE id = ?")->execute([$id]);
             if ($table === 'cards') $pdo->prepare("DELETE FROM history WHERE entity_type = 'card' AND entity_id = ?")->execute([(string)$id]);
+            unlink_stored($stored);
             log_audit($pdo, $username, $table, (string)$id, 'ganze Zeile', 'deleted', null, null);
             notify_change('delete', ['table' => $table, 'id' => $id, 'username' => $username]);
             json_ok(['status' => 'ok']);
@@ -373,35 +350,46 @@ try {
                     json_ok(['ok' => true, 'success' => false, 'message' => $e->getMessage()]);
                 }
             } elseif ($type === 'caldav' || $type === 'carddav') {
-                $r = dav_test((string)($c['url'] ?? ''), (string)($c['username'] ?? ''), (string)($c['password'] ?? ''));
+                $r = dav_test((string)($c['url'] ?? ''), (string)($c['username'] ?? ''), (string)($c['password'] ?? ''), $type);
                 json_ok(['ok' => true, 'success' => $r['ok'], 'message' => $r['message']]);
             } else {
                 json_error('Unbekannter Typ.', 400);
             }
             break;
 
-        case 'sync_caldav':
+        case 'sync_request':
+            // "Jetzt synchronisieren": die App spricht nie selbst mit dem DAV-Server, sie beauftragt nur den Sync-Dienst.
             if ($method !== 'POST') json_error('Methode nicht erlaubt.', 405);
-            $body = read_json_body(true);
-            $result = run_caldav_sync(empty($body['quick']));
-            json_ok($result);
+            require_admin();
+            $body = read_json_body();
+            $type = (string)($body['type'] ?? '');
+            if (!in_array($type, ['caldav', 'carddav'], true)) json_error('Unbekannter Typ.', 400);
+            $pdo->prepare('UPDATE dav_state SET requested_at = NOW(3) WHERE type = ?')->execute([$type]);
+            json_ok(['ok' => true]);
             break;
 
-        case 'sync_carddav':
-            if ($method !== 'POST') json_error('Methode nicht erlaubt.', 405);
-            $body = read_json_body(true);
-            $result = run_carddav_sync(empty($body['quick']));
-            json_ok($result);
+        case 'sync_status':
+            if ($method !== 'GET') json_error('Methode nicht erlaubt.', 405);
+            require_admin();
+            $rows = $pdo->query("SELECT s.type, (s.requested_at IS NOT NULL) AS pending, UNIX_TIMESTAMP(s.last_ok_at) AS last_ok, s.last_error, s.last_synced, s.last_deleted,
+                                        (s.heartbeat_at > NOW() - INTERVAL 120 SECOND) AS alive, (SELECT COUNT(*) FROM dav_objects o WHERE o.type = s.type) AS objects FROM dav_state s")->fetchAll();
+            $out = [];
+            foreach ($rows as $row) $out[$row['type']] = ['pending' => (bool)$row['pending'], 'last_ok' => $row['last_ok'] !== null ? (int)$row['last_ok'] : null, 'error' => $row['last_error'],
+                'synced' => (int)$row['last_synced'], 'deleted' => (int)$row['last_deleted'], 'alive' => (bool)$row['alive'], 'objects' => (int)$row['objects']];
+            json_ok($out);
             break;
 
-        case 'reconcile_caldav':
-            if ($method !== 'POST') json_error('Methode nicht erlaubt.', 405);
-            json_ok(run_caldav_reconcile());
-            break;
-
-        case 'reconcile_carddav':
-            if ($method !== 'POST') json_error('Methode nicht erlaubt.', 405);
-            json_ok(run_carddav_reconcile());
+        case 'audit_log':
+            if ($method !== 'GET') json_error('Methode nicht erlaubt.', 405);
+            require_admin();
+            $where = []; $args = [];
+            if (($_GET['entity_id'] ?? '') !== '') { $where[] = '(entity_id = ? OR username = ?)'; $args[] = $_GET['entity_id']; $args[] = $_GET['entity_id']; }
+            if (($_GET['action_type'] ?? '') !== '') { $where[] = 'action = ?'; $args[] = $_GET['action_type']; }
+            $limit = min(500, max(1, (int)($_GET['limit'] ?? 200)));
+            $st = $pdo->prepare('SELECT UNIX_TIMESTAMP(created_at) AS ts, username, entity_type, entity_id, field, action, old_value, new_value FROM audit_log'
+                . ($where ? ' WHERE ' . implode(' AND ', $where) : '') . " ORDER BY id DESC LIMIT $limit");
+            $st->execute($args);
+            json_ok(['entries' => $st->fetchAll()]);
             break;
 
         case 'replace_list':
@@ -417,6 +405,8 @@ try {
             $parentId = (int)($body['parent_id'] ?? 0);
             $values = array_values(array_filter((array)($body['values'] ?? []), fn($v) => $v !== ''));
             $pdo->beginTransaction();
+            $chk = $pdo->prepare('SELECT 1 FROM contacts WHERE id = ? FOR UPDATE'); $chk->execute([$parentId]);   // sperrt den Kontakt, auch wenn die Liste noch leer ist
+            if (!$chk->fetchColumn()) { $pdo->rollBack(); json_error('Der Eintrag existiert nicht mehr (wurde inzwischen geloescht).', 404); }
             // Compare-and-swap wie bei einzelnen Feldern: nur ersetzen, wenn die Liste noch so aussieht,
             // wie der Client sie zuletzt gesehen hat - sonst wuerde eine veraltete Liste neuere Eintraege
             // anderer Nutzer ueberschreiben.
@@ -425,7 +415,7 @@ try {
                 $cur->execute([$parentId]);
                 $currentList = array_values(array_filter($cur->fetchAll(PDO::FETCH_COLUMN), fn($v) => $v !== ''));
                 $expected = array_values(array_filter((array)$body['expected_old'], fn($v) => $v !== ''));
-                if ($currentList !== $expected) {
+                if ($currentList !== $expected && $currentList !== array_map('strval', $values)) {
                     $pdo->rollBack();
                     json_error('Die Liste wurde inzwischen von anderer Seite geaendert.', 409, ['current_value' => $currentList]);
                 }
@@ -455,6 +445,7 @@ try {
             if ($field === 'syncConfig') require_admin();
             $column = $fieldMap[$field];
             $value = $body['value'] ?? null;
+            $wanted = $value;
             if ($field === 'syncConfig') $value = sync_config_encode($value);   // Passwoerter verschluesselt ablegen
             elseif ($field === 'auditLogEnabled') $value = $value ? 1 : 0;
             // Compare-and-swap: nur wenn der Client seinen Ausgangswert mitschickt (expected_old). Weicht der
@@ -468,13 +459,14 @@ try {
                 };
                 if ($field === 'syncConfig') {
                     $curVal = sync_config_decode($cur === null ? '' : (string)$cur);
-                    $same = json_encode(sync_config_norm($curVal)) === json_encode(sync_config_norm($body['expected_old'] ?? []));
+                    $same = json_encode(sync_config_norm($curVal)) === json_encode(sync_config_norm($body['expected_old'] ?? []))
+                        || json_encode(sync_config_norm($curVal)) === json_encode(sync_config_norm($wanted));
                 } elseif ($field === 'auditLogEnabled') {
-                    $curVal = (int)$cur; $same = $curVal === (int)(bool)$body['expected_old'];
+                    $curVal = (int)$cur; $same = $curVal === (int)(bool)$body['expected_old'] || $curVal === $value;
                     $curVal = (bool)$curVal;
                 } else {
                     $curVal = $cur === null ? '' : (string)$cur;
-                    $same = $curVal === (string)($body['expected_old'] ?? '');
+                    $same = $curVal === (string)($body['expected_old'] ?? '') || $curVal === (string)$value;
                 }
                 if (!$same) {
                     $pdo->rollBack();
@@ -508,6 +500,8 @@ try {
             // Spalte X" gilt nur beim allerersten Anlegen.
             $stmt = $pdo->prepare('INSERT INTO cities (name, column_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE column_id = COALESCE(column_id, VALUES(column_id))');
             $stmt->execute([$name, $columnId]);
+            $st = $pdo->prepare('SELECT name FROM cities WHERE name = ?'); $st->execute([$name]);
+            $name = (string)$st->fetchColumn();   // gab es sie schon in anderer Schreibweise, gilt die vorhandene
             log_audit($pdo, $username, 'cities', $name, 'ganze Stadt', 'created', null, $name);
             notify_change('create_city', ['name' => $name, 'column_id' => $columnId, 'username' => $username]);
             json_ok(['status' => 'ok', 'name' => $name]);
@@ -534,32 +528,52 @@ try {
             $ts = (int)$pdo->query('SELECT UNIX_TIMESTAMP(created_at) FROM history WHERE id = ' . $hid)->fetchColumn();
             // Alte Eintraege aufraeumen: je Karte/Stadt hoechstens 200 behalten
             $pdo->prepare('DELETE FROM history WHERE entity_type = ? AND entity_id = ? AND id NOT IN (SELECT id FROM (SELECT id FROM history WHERE entity_type = ? AND entity_id = ? ORDER BY id DESC LIMIT 200) t)')->execute([$type, $eid, $type, $eid]);
-            // Verwaiste Stadt-Chroniken (Stadt gibt es nicht mehr, aelter als 1 Tag) aufraeumen. Nicht sofort beim Loeschen,
-            // weil beim Umbenennen die alte Stadt kurz vor dem Umhaengen der Chronik (move_city_history) geloescht wird.
-            $pdo->exec("DELETE FROM history WHERE entity_type = 'city' AND created_at < NOW() - INTERVAL 1 DAY AND entity_id NOT IN (SELECT name FROM cities)");
             notify_change('history', ['id' => $hid, 'entity_type' => $type, 'entity_id' => $eid, 'username' => $who, 'text' => $text, 'ts' => $ts, 'ref' => $ref]);
             json_ok(['status' => 'ok', 'id' => $hid, 'ts' => $ts, 'username' => $who]);
             break;
 
-        case 'move_city_history':
-            // Stadt umbenannt/zusammengefuehrt: Chronik der alten Stadt zur neuen haengen.
+        case 'rename_city':
+            // Umbenennen bzw. Zusammenfuehren in EINER Transaktion: Plaetze, Stadt-Sektionen (mit allem darin) und Chronik
+            // werden nur umgehaengt - keine einzige Zeile wird geloescht oder neu angelegt.
             if ($method !== 'POST') json_error('Methode nicht erlaubt.', 405);
             $body = read_json_body();
             $old = trim((string)($body['old'] ?? ''));
             $new = trim((string)($body['new'] ?? ''));
-            if ($old === '' || $new === '' || $old === $new) json_error('Ungueltige Namen.', 400);
-            $chk = $pdo->prepare('SELECT 1 FROM cities WHERE name = ?');
-            $chk->execute([$new]);
-            if (!$chk->fetchColumn()) json_error('Zielstadt existiert nicht.', 404);
-            $pdo->prepare("UPDATE history SET entity_id = ? WHERE entity_type = 'city' AND entity_id = ?")->execute([$new, $old]);
-            json_ok(['status' => 'ok']);
+            if ($old === '' || $new === '' || $old === $new || mb_strlen($new) > 150) json_error('Ungueltiger Name.', 400);
+            $pdo->beginTransaction();
+            $st = $pdo->prepare('SELECT name FROM cities WHERE name = ? FOR UPDATE');
+            $st->execute([$old]);
+            $oldName = $st->fetchColumn();
+            if ($oldName === false) { $pdo->rollBack(); json_error('Diese Stadt existiert nicht mehr.', 404); }
+            $st->execute([$new]);
+            $target = $st->fetchColumn();
+            if ($target === $oldName) {   // nur Gross-/Kleinschreibung oder Umlaut geaendert: fuer die Datenbank derselbe Schluessel -> ueber Zwischennamen
+                $tmp = 'tmp-' . bin2hex(random_bytes(8));
+                move_city($pdo, $oldName, $tmp);
+                move_city($pdo, $tmp, $new);
+            } else {
+                if ($target !== false) $new = $target;
+                move_city($pdo, $oldName, $new);
+            }
+            log_audit($pdo, $username, 'cities', $new, 'Name', 'changed', $oldName, $new);
+            $pdo->commit();
+            notify_change('rename_city', ['old' => $oldName, 'new' => $new, 'username' => $username]);
+            json_ok(['status' => 'ok', 'name' => $new, 'merged' => $target !== false && $target !== $oldName]);
             break;
 
         case 'delete_city':
             if ($method !== 'POST') json_error('Methode nicht erlaubt.', 405);
             $body = read_json_body();
             $name = (string)($body['name'] ?? '');
+            $st = $pdo->prepare('SELECT COUNT(*) FROM cards WHERE city_name = ?');
+            $st->execute([$name]);
+            if ((int)$st->fetchColumn() > 0) json_error('In dieser Stadt gibt es noch Plätze (evtl. gerade von jemand anderem angelegt).', 400);
+            $st = $pdo->prepare('SELECT f.stored_filename FROM files f JOIN sections s ON f.section_id = s.id WHERE s.city_name = ?');
+            $st->execute([$name]);
+            $stored = $st->fetchAll(PDO::FETCH_COLUMN);
             $pdo->prepare('DELETE FROM cities WHERE name = ?')->execute([$name]);
+            $pdo->prepare("DELETE FROM history WHERE entity_type = 'city' AND entity_id = ?")->execute([$name]);
+            unlink_stored($stored);
             log_audit($pdo, $username, 'cities', $name, 'ganze Stadt', 'deleted', $name, null);
             notify_change('delete_city', ['name' => $name, 'username' => $username]);
             json_ok(['status' => 'ok']);
@@ -572,6 +586,7 @@ try {
             $body = read_json_body();
             $items = $body['items'] ?? [];
             $pdo->beginTransaction();
+            usort($items, fn($a, $b) => (int)$a['id'] <=> (int)$b['id']);   // feste Reihenfolge, damit sich gleichzeitige Umsortierungen nicht verklemmen
             foreach ($items as $item) {
                 $table = $item['table'] ?? '';
                 if (!isset(PATCHABLE_FIELDS[$table]) || !in_array('position', PATCHABLE_FIELDS[$table], true)) continue;
@@ -587,8 +602,62 @@ try {
     }
 } catch (Throwable $e) {
     if ($pdo->inTransaction()) $pdo->rollBack();
-    error_log('API-Fehler: ' . $e->getMessage());
+    error_log('API-Fehler (' . $action . '): ' . $e->getMessage());
+    $dbCode = $e instanceof PDOException ? (int)($e->errorInfo[1] ?? 0) : 0;
+    if ($dbCode === 1406) json_error('Die Eingabe ist zu lang.', 400);
+    if ($dbCode === 1452) json_error('Das zugehörige Element existiert nicht mehr (wurde inzwischen gelöscht).', 404);
+    if ($dbCode === 1213 || $dbCode === 1205) json_error('Gerade viel los - bitte gleich nochmal speichern.', 503);
     json_error('Interner Fehler.', 500);
+}
+
+// Alles, was an einer Stadt haengt, an einen anderen Namen haengen (nur innerhalb einer Transaktion aufrufen)
+function move_city(PDO $pdo, string $old, string $new): void
+{
+    $pdo->prepare('INSERT INTO cities (name, column_id, created_at) SELECT ?, column_id, created_at FROM cities o WHERE o.name = ? ON DUPLICATE KEY UPDATE column_id = COALESCE(cities.column_id, VALUES(column_id))')->execute([$new, $old]);
+    $pdo->prepare('UPDATE cards SET city_name = ? WHERE city_name = ?')->execute([$new, $old]);
+    $pdo->prepare('UPDATE sections SET city_name = ? WHERE city_name = ?')->execute([$new, $old]);
+    $pdo->prepare("UPDATE history SET entity_id = ? WHERE entity_type = 'city' AND entity_id = ?")->execute([$new, $old]);
+    $pdo->prepare('DELETE FROM cities WHERE name = ?')->execute([$old]);
+}
+
+// Muss genau der Ordner sein, auf den in docker-compose.yml das Volume "uploads" zeigt - sonst fehlen die Dateien im Backup
+// und sind nach dem naechsten Container-Neubau weg.
+function uploads_base(): ?string { return realpath(__DIR__ . '/uploads') ?: null; }
+function stored_path(string $stored): ?string
+{
+    $base = uploads_base();
+    $t = $base ? realpath($base . '/' . $stored) : false;
+    return $t && strpos($t, $base . '/') === 0 && is_file($t) ? $t : null;
+}
+function stored_files_below(PDO $pdo, string $table, int $id): array
+{
+    $sql = ['files' => 'SELECT stored_filename FROM files WHERE id = ?',
+            'sections' => 'SELECT stored_filename FROM files WHERE section_id = ?',
+            'cards' => 'SELECT f.stored_filename FROM files f JOIN sections s ON f.section_id = s.id WHERE s.card_id = ?'][$table] ?? null;
+    if ($sql === null) return [];
+    $st = $pdo->prepare($sql); $st->execute([$id]);
+    return $st->fetchAll(PDO::FETCH_COLUMN);
+}
+function unlink_stored(array $stored): void { foreach ($stored as $f) if ($p = stored_path((string)$f)) @unlink($p); }
+
+// Kalendereinladung zur Serienmail: die Show-Termine der Karte als .ics (leer = keine Termine, kein Anhang)
+function mail_invitation(PDO $pdo, int $cardId): string
+{
+    if (!$cardId) return '';
+    $st = $pdo->prepare('SELECT city_name, place_name FROM cards WHERE id = ?'); $st->execute([$cardId]);
+    $card = $st->fetch();
+    if (!$card) return '';
+    $st = $pdo->prepare('SELECT id, mode, date, end_date, dates_json FROM show_dates WHERE card_id = ? ORDER BY position, id'); $st->execute([$cardId]);
+    $events = [];
+    foreach ($st->fetchAll() as $sd) {
+        $base = ['summary' => 'Show ' . $card['place_name'] . ', ' . $card['city_name']];
+        if ($sd['mode'] === 'range') {
+            if ($sd['date']) $events[] = $base + ['uid' => "show-{$sd['id']}@eventorg", 'date' => $sd['date'], 'end_date' => $sd['end_date'] ?: $sd['date']];
+        } else foreach (current_show_dates($pdo, (int)$sd['id'], $sd['dates_json']) as $i => $d) {
+            $events[] = $base + ['uid' => "show-{$sd['id']}-$i@eventorg", 'start' => $d['date'] . ' ' . $d['time']];
+        }
+    }
+    return $events ? build_calendar($events) : '';
 }
 
 function log_audit(PDO $pdo, string $username, string $entityType, string $entityId, string $field, string $action, $old, $new): void
@@ -603,45 +672,53 @@ function log_audit(PDO $pdo, string $username, string $entityType, string $entit
 // Erstellt eine neue Zeile fuer die angegebene Entitaet. Jede Entitaet hat ihre eigenen
 // Pflichtfelder - bewusst nicht generisch wie "patch", da eine neue Zeile andere Regeln hat
 // (Pflichtfelder, Zugehoerigkeit) als eine Aktualisierung.
-// Der Browser schickt beim Anlegen ALLE Felder mit, die INSERTs unten setzen aber nur die Pflichtspalten.
-// Der Rest (Anrede, Position, Notizen, Termin-Zeiten, Haken ...) wird hier direkt nachgetragen - sonst gingen
-// diese Werte verloren, weil der Browser den neuen Eintrag danach als vollstaendig gespeichert betrachtet.
+// Der Browser schickt beim Anlegen ALLE Felder mit, die INSERTs unten setzen aber nur die Pflichtspalten - der Rest wird
+// hier in derselben Transaktion nachgetragen. Ein Fehler bricht das Anlegen ab, statt still Werte zu verlieren.
 function apply_create_extras(PDO $pdo, string $table, int $id, array $body): void
 {
-    if (!isset(PATCHABLE_FIELDS[$table])) return;
     $skip = $table === 'cards' ? ['group_name', 'subgroup_name'] : [];
-    $dateTime = ['start_at', 'end_at', 'date', 'end_date'];
-    $nullable = ['start_at', 'end_at', 'date', 'end_date', 'linked_task_id', 'mainContactId', 'bundeslandOverride', 'color'];
     $refs = ['linked_task_id' => 'checklist_items', 'mainContactId' => 'contacts'];
     $sets = []; $vals = [];
-    foreach (PATCHABLE_FIELDS[$table] as $f) {
-        if (in_array($f, $skip, true) || !array_key_exists($f, $body)) continue;
-        $v = $body[$f];
-        if ($v === null && !in_array($f, $nullable, true)) continue;   // NULL nur dort, wo die Spalte es erlaubt
-        if ($f === 'dates') { $v = json_encode(norm_show_dates($v)); }
-        elseif (is_array($v)) continue;
-        elseif (is_bool($v)) $v = (int)$v;
-        elseif (in_array($f, $dateTime, true) && ($v === '' || $v === null)) $v = null;
-        if (isset($refs[$f]) && $v !== null) {   // Verweis nur uebernehmen, wenn der Eintrag schon existiert
+    foreach (PATCHABLE_FIELDS[$table] ?? [] as $f) {
+        if (in_array($f, $skip, true) || !isset($body[$f])) continue;   // null = Vorgabewert der Datenbank
+        $col = resolve_column($table, $f);
+        $v = $f === 'dates' ? json_encode(norm_show_dates($body[$f])) : db_value($col, $body[$f]);
+        if (isset($refs[$f])) {   // Verweis nur uebernehmen, wenn der Eintrag schon existiert
             $chk = $pdo->prepare('SELECT 1 FROM `' . $refs[$f] . '` WHERE id = ?'); $chk->execute([(int)$v]);
-            $v = $chk->fetchColumn() ? (int)$v : null;
+            if (!$chk->fetchColumn()) continue;
         }
-        $sets[] = '`' . resolve_column($table, $f) . '` = ?'; $vals[] = $v;
+        $sets[] = "`$col` = ?"; $vals[] = $v;
     }
     if (!$sets) return;
-    if ($table === 'show_dates') ensure_show_dates_column($pdo);
     $vals[] = $id;
-    try { $pdo->prepare('UPDATE `' . $table . '` SET ' . implode(', ', $sets) . ' WHERE id = ?')->execute($vals); }
-    catch (Throwable $e) { error_log('apply_create_extras(' . $table . '): ' . $e->getMessage()); }
+    $pdo->prepare('UPDATE `' . $table . '` SET ' . implode(', ', $sets) . ' WHERE id = ?')->execute($vals);
 }
 
+// Anlegen ist wiederholbar: jede Anlege-Anfrage traegt einen eindeutigen Schluessel (op_key). Kommt dieselbe Anfrage noch
+// einmal (Zeitueberschreitung, erneutes Speichern), gibt es die schon vergebene ID zurueck statt eines Doppelgaengers.
 function handle_create(PDO $pdo, array $body, string $username): array
 {
-    $result = handle_create_insert($pdo, $body, $username);
+    $key = substr((string)($body['op_key'] ?? ''), 0, 64);
     $tables = ['card' => 'cards', 'section' => 'sections', 'contact' => 'contacts', 'appointment' => 'appointments',
                'checklist_item' => 'checklist_items', 'custom_field' => 'custom_fields', 'show_date' => 'show_dates', 'column' => 'columns_tbl'];
     $t = $tables[$body['entity'] ?? ''] ?? null;
-    if ($t && !empty($result['id'])) apply_create_extras($pdo, $t, (int)$result['id'], $body);
+    $pdo->beginTransaction();
+    if ($key !== '') {
+        try { $pdo->prepare('INSERT INTO create_keys (op_key) VALUES (?)')->execute([$key]); }
+        catch (PDOException $e) {
+            if ((int)($e->errorInfo[1] ?? 0) !== 1062) throw $e;
+            $pdo->rollBack();
+            $st = $pdo->prepare('SELECT new_id FROM create_keys WHERE op_key = ?'); $st->execute([$key]);
+            return ['id' => (int)$st->fetchColumn(), 'repeated' => true];
+        }
+    }
+    $result = handle_create_insert($pdo, $body, $username);
+    if ($t) apply_create_extras($pdo, $t, (int)$result['id'], $body);
+    if ($key !== '') {
+        $pdo->prepare('UPDATE create_keys SET new_id = ? WHERE op_key = ?')->execute([$result['id'], $key]);
+        if (random_int(1, 100) === 1) $pdo->exec('DELETE FROM create_keys WHERE created_at < NOW() - INTERVAL 7 DAY');
+    }
+    $pdo->commit();
     return $result;
 }
 
@@ -650,6 +727,8 @@ function handle_create_insert(PDO $pdo, array $body, string $username): array
     $entity = $body['entity'] ?? '';
     switch ($entity) {
         case 'card':
+            $chk = $pdo->prepare('SELECT name FROM cities WHERE name = ?'); $chk->execute([$body['city_name']]);
+            $body['city_name'] = $chk->fetchColumn() ?: $body['city_name'];
             $stmt = $pdo->prepare('INSERT INTO cards (column_id, city_name, place_name, position) VALUES (?, ?, ?, ?)');
             $stmt->execute([(int)$body['column_id'], $body['city_name'], $body['place_name'] ?? 'Neuer Platz', (int)($body['position'] ?? 0)]);
             $id = (int)$pdo->lastInsertId();
@@ -688,7 +767,7 @@ function handle_create_insert(PDO $pdo, array $body, string $username): array
 
         case 'custom_field':
             $stmt = $pdo->prepare('INSERT INTO custom_fields (section_id, name, value, position) VALUES (?, ?, ?, ?)');
-            $stmt->execute([(int)$body['section_id'], $body['name'] ?? '', $body['value'] ?? '', (int)($body['position'] ?? 0)]);
+            $stmt->execute([(int)$body['section_id'], $body['name'] ?? '', norm_value('value', $body['value'] ?? ''), (int)($body['position'] ?? 0)]);
             return ['id' => (int)$pdo->lastInsertId()];
 
         case 'show_date':
@@ -715,23 +794,24 @@ function handle_create_insert(PDO $pdo, array $body, string $username): array
 // allem WIE gespeichert wird (gezielt statt als ganzer Block), nicht wie es angezeigt wird.
 function assemble_full_state(PDO $pdo): array
 {
-    $columns = $pdo->query('SELECT id, title, position, color FROM columns_tbl ORDER BY position')->fetchAll();
-    $cards = $pdo->query('SELECT * FROM cards ORDER BY position')->fetchAll();
-    $sections = $pdo->query('SELECT * FROM sections ORDER BY position')->fetchAll();
-    $contacts = $pdo->query('SELECT * FROM contacts ORDER BY position')->fetchAll();
-    $phones = $pdo->query('SELECT * FROM contact_phones ORDER BY position')->fetchAll();
-    $emails = $pdo->query('SELECT * FROM contact_emails ORDER BY position')->fetchAll();
-    $appointments = $pdo->query('SELECT * FROM appointments ORDER BY position')->fetchAll();
-    $checklist = $pdo->query('SELECT * FROM checklist_items ORDER BY position')->fetchAll();
-    $customFields = $pdo->query('SELECT * FROM custom_fields ORDER BY position')->fetchAll();
-    $files = $pdo->query('SELECT * FROM files ORDER BY position')->fetchAll();
-    $showDates = $pdo->query('SELECT * FROM show_dates ORDER BY position')->fetchAll();
+    $pdo->beginTransaction();   // ein einziger, in sich stimmiger Schnappschuss ueber alle Tabellen
+    $columns = $pdo->query('SELECT id, title, position, color FROM columns_tbl ORDER BY position, id')->fetchAll();
+    $cards = $pdo->query('SELECT * FROM cards ORDER BY position, id')->fetchAll();
+    $sections = $pdo->query('SELECT * FROM sections ORDER BY position, id')->fetchAll();
+    $contacts = $pdo->query('SELECT *, UNIX_TIMESTAMP(carddav_synced_at) AS synced_ts FROM contacts ORDER BY position, id')->fetchAll();
+    $phones = $pdo->query('SELECT * FROM contact_phones ORDER BY position, id')->fetchAll();
+    $emails = $pdo->query('SELECT * FROM contact_emails ORDER BY position, id')->fetchAll();
+    $appointments = $pdo->query('SELECT *, UNIX_TIMESTAMP(caldav_synced_at) AS synced_ts FROM appointments ORDER BY position, id')->fetchAll();
+    $checklist = $pdo->query('SELECT * FROM checklist_items ORDER BY position, id')->fetchAll();
+    $customFields = $pdo->query('SELECT * FROM custom_fields ORDER BY position, id')->fetchAll();
+    $files = $pdo->query('SELECT * FROM files ORDER BY position, id')->fetchAll();
+    $showDates = $pdo->query('SELECT * FROM show_dates ORDER BY position, id')->fetchAll();
     $showDateEntries = $pdo->query('SELECT * FROM show_date_entries')->fetchAll();
     $cities = $pdo->query('SELECT name, column_id FROM cities')->fetchAll();
     // Neueste 3000 Eintraege; ts = Unix-Zeit (zeitzonenunabhaengig), pro Karte/Stadt spaeter aelteste zuerst und auf die letzten 100 gekappt.
     $history = array_reverse($pdo->query('SELECT id, entity_type, entity_id, username, text, UNIX_TIMESTAMP(created_at) AS ts FROM history ORDER BY id DESC LIMIT 3000')->fetchAll());
+    $pdo->commit();
     sync_config_migrate($pdo);
-    ensure_show_dates_column($pdo);
     $settings = $pdo->query('SELECT * FROM settings WHERE id = 1')->fetch();
 
     $groupBy = function (array $rows, string $key) {
@@ -759,12 +839,23 @@ function assemble_full_state(PDO $pdo): array
         $c['emails'] = array_map(fn($e) => $e['email'], $emailsByContact[$c['id']] ?? []);
         return $c;
     };
-    $buildSection = function ($s) use ($contactsBySection, $appointmentsBySection, $checklistBySection, $customFieldsBySection, $filesBySection, $buildContact) {
+    $buildAppointment = function ($a) {
+        foreach (DATETIME_COLUMNS as $f) $a[$f] = out_value($f, $a[$f]);
+        return $a;
+    };
+    $buildFile = function ($f) {
+        $p = stored_path((string)$f['stored_filename']);
+        $f['ext'] = strtolower(pathinfo((string)$f['stored_filename'], PATHINFO_EXTENSION));
+        $f['size'] = $p ? (int)filesize($p) : null;
+        unset($f['stored_filename']);
+        return $f;
+    };
+    $buildSection = function ($s) use ($contactsBySection, $appointmentsBySection, $checklistBySection, $customFieldsBySection, $filesBySection, $buildContact, $buildAppointment, $buildFile) {
         $s['contacts'] = array_map($buildContact, $contactsBySection[$s['id']] ?? []);
-        $s['appointments'] = $appointmentsBySection[$s['id']] ?? [];
+        $s['appointments'] = array_map($buildAppointment, $appointmentsBySection[$s['id']] ?? []);
         $s['checklist'] = $checklistBySection[$s['id']] ?? [];
         $s['customFields'] = $customFieldsBySection[$s['id']] ?? [];
-        $s['files'] = $filesBySection[$s['id']] ?? [];
+        $s['files'] = array_map($buildFile, $filesBySection[$s['id']] ?? []);
         return $s;
     };
     $buildShowDate = function ($sd) use ($entriesByShowDate) {

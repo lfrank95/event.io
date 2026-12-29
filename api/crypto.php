@@ -87,7 +87,7 @@ function sync_config_migrate(PDO $pdo): void
 
 // Vergleichsform fuer die Konflikt-Pruefung (compare-and-swap) der Sync-Einstellungen: leere Werte und die
 // Vorgabewerte der Oberflaeche zaehlen als "nicht gesetzt", Zahlen/Texte sind gleichwertig ("587" = 587),
-// Listen (z. B. Spalten-Auswahl) sind ungeordnet. Sonst meldet der erste Speichervorgang faelschlich einen Konflikt.
+// Listen (z. B. ausgenommene Spalten) sind ungeordnet. Sonst meldet der erste Speichervorgang faelschlich einen Konflikt.
 function sync_config_norm($cfg): array
 {
     $defaults = ['smtp' => ['port' => '587', 'senderName' => 'Adrenalin-Arena'], '*' => ['interval' => 'manual']];

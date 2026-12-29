@@ -62,8 +62,8 @@ try {
         $sectionId = (int)$pdo->lastInsertId();
 
         foreach (($sec['contacts'] ?? []) as $ci => $c) {
-            $cs = $pdo->prepare('INSERT INTO contacts (section_id, vorname, nachname, anrede, role, notes, pinned, position, carddav_uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
-            $cs->execute([$sectionId, $c['vorname'] ?? '', $c['nachname'] ?? '', $c['anrede'] ?? '', $c['role'] ?? '', $c['notes'] ?? '', !empty($c['pinned']) ? 1 : 0, $ci, $c['carddav_uid'] ?? null]);
+            $cs = $pdo->prepare('INSERT INTO contacts (section_id, vorname, nachname, anrede, role, notes, pinned, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+            $cs->execute([$sectionId, $c['vorname'] ?? '', $c['nachname'] ?? '', $c['anrede'] ?? '', $c['role'] ?? '', $c['notes'] ?? '', !empty($c['pinned']) ? 1 : 0, $ci]);
             $contactId = (int)$pdo->lastInsertId();
             foreach ((array)($c['phones'] ?? []) as $pi => $phone) {
                 if ($phone === '') continue;
@@ -75,8 +75,8 @@ try {
             }
         }
         foreach (($sec['appointments'] ?? []) as $ai => $a) {
-            $pdo->prepare('INSERT INTO appointments (section_id, title, start_at, end_at, notes, create_task, pinned, position, caldav_uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-                ->execute([$sectionId, $a['title'] ?? '', $a['start_at'] ?? null, $a['end_at'] ?? null, $a['notes'] ?? '', !empty($a['create_task']) ? 1 : 0, !empty($a['pinned']) ? 1 : 0, $ai, $a['caldav_uid'] ?? null]);
+            $pdo->prepare('INSERT INTO appointments (section_id, title, start_at, end_at, notes, create_task, pinned, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+                ->execute([$sectionId, $a['title'] ?? '', $a['start_at'] ?? null, $a['end_at'] ?? null, $a['notes'] ?? '', !empty($a['create_task']) ? 1 : 0, !empty($a['pinned']) ? 1 : 0, $ai]);
         }
         foreach (($sec['checklist'] ?? []) as $ki => $k) {
             $pdo->prepare('INSERT INTO checklist_items (section_id, text, done, pinned, position) VALUES (?, ?, ?, ?, ?)')

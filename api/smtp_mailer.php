@@ -89,12 +89,15 @@ class SmtpMailer
         finally { if (is_resource($this->sock)) fclose($this->sock); }
     }
 
-    public function send(string $toEmail, string $toName, string $fromEmail, string $fromName, string $subject, string $htmlBody): void
+    public function send(string $toEmail, string $toName, string $fromEmail, string $fromName, string $subject, string $htmlBody, string $bcc = '', string $ics = ''): void
     {
+        // Zeilenumbrueche in Namen/Adressen/Betreff wuerden zusaetzliche Kopfzeilen einschleusen
+        [$toEmail, $toName, $fromEmail, $fromName, $subject, $bcc] = array_map(fn($v) => trim(preg_replace('/[\r\n]+/', ' ', $v)), [$toEmail, $toName, $fromEmail, $fromName, $subject, $bcc]);
         $this->open();
         $heloHost = $_SERVER['SERVER_NAME'] ?? 'localhost';
         $this->expect($this->command('MAIL FROM:<' . $fromEmail . '>'), [250], 'MAIL FROM');
         $this->expect($this->command('RCPT TO:<' . $toEmail . '>'), [250, 251], 'RCPT TO');
+        if ($bcc !== '' && strcasecmp($bcc, $toEmail) !== 0) $this->expect($this->command('RCPT TO:<' . $bcc . '>'), [250, 251], 'RCPT TO (Bcc)');
         $this->expect($this->command('DATA'), [354], 'DATA');
 
         $boundaryDate = date('r');
@@ -106,11 +109,18 @@ class SmtpMailer
             'Date: ' . $boundaryDate,
             'Message-ID: ' . $messageId,
             'MIME-Version: 1.0',
-            'Content-Type: text/html; charset=UTF-8',
-            'Content-Transfer-Encoding: 8bit',
         ];
-        // Zeilen, die zufaellig mit einem Punkt beginnen, muessen fuer SMTP verdoppelt werden
-        $body = preg_replace('/^\./m', '..', $htmlBody);
+        // base64: keine ueberlangen Zeilen, keine Zeilen mit Punkt am Anfang, Umlaute bleiben heil
+        $html = "Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" . chunk_split(base64_encode($htmlBody));
+        if ($ics === '') {
+            [$typeHeaders, $body] = explode("\r\n\r\n", $html, 2);
+            $headers[] = $typeHeaders;
+        } else {
+            $b = 'b' . bin2hex(random_bytes(12));
+            $headers[] = "Content-Type: multipart/mixed; boundary=\"$b\"";
+            $body = "--$b\r\n$html\r\n--$b\r\nContent-Type: text/calendar; charset=UTF-8; name=\"termine.ics\"\r\n"
+                . "Content-Disposition: attachment; filename=\"termine.ics\"\r\nContent-Transfer-Encoding: base64\r\n\r\n" . chunk_split(base64_encode($ics)) . "--$b--";
+        }
         $data = implode("\r\n", $headers) . "\r\n\r\n" . $body . "\r\n.";
         $this->expect($this->command($data), [250], 'Nachricht senden');
 

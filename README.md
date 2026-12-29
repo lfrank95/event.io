@@ -40,13 +40,28 @@ cp .env.example .env      # set real passwords and a SETTINGS_ENC_KEY
 docker compose up -d --build
 ```
 
-Then open `http://<host>:6700`. Create the first user with `migration/create_user.php`
-(see `docs/CHANGELOG.de.md`, section *Erststart* and *Migration*).
+Then open `http://<host>:6700`. Create the first user:
+
+```bash
+docker compose exec app php /var/www/migration/create_user.php <name> <password> admin
+```
 
 All configurable values (paths, keys, times, intervals) are set via `.env` — see `.env.example`.
 
 ## Notes
 
-- `db/schema.sql` runs only on first database initialisation.
+- `db/schema.sql` runs only on first database initialisation. Later schema changes are applied automatically on startup (`api/schema.php`).
+- The DAV calendar and address book must be dedicated to this app: anything else in them is deleted.
 - Do not commit `.env`; it is git-ignored.
 - The detailed development log (in German) is in [`docs/CHANGELOG.de.md`](docs/CHANGELOG.de.md).
+
+## Tests
+
+End-to-end tests start the whole stack locally (MariaDB, PHP, WebSocket relay, sync worker, a real DAV server, a real browser)
+in a temporary directory:
+
+```bash
+# needs: mariadb-server, php (pdo_mysql, curl, xml), node, and
+pip install -r tests/requirements.txt && playwright install chromium
+bash tests/run.sh
+```

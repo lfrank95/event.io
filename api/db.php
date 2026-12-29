@@ -10,6 +10,8 @@ ini_set('display_errors', '0');
 ini_set('log_errors', '1');
 error_reporting(E_ALL);
 
+require_once __DIR__ . '/schema.php';
+
 function db(): PDO
 {
     static $pdo = null;
@@ -28,6 +30,7 @@ function db(): PDO
                 PDO::ATTR_EMULATE_PREPARES => false,
             ]
         );
+        ensure_schema($pdo);
     }
     return $pdo;
 }
@@ -72,7 +75,7 @@ function notify_change(string $type, array $payload): void
     $ctx = stream_context_create([
         'http' => [
             'method' => 'POST',
-            'header' => "Content-Type: application/json\r\n" . (getenv('WS_NOTIFY_TOKEN') ? 'X-Notify-Token: ' . getenv('WS_NOTIFY_TOKEN') . "\r\n" : ''),
+            'header' => "Content-Type: application/json\r\n" . (($t = getenv('WS_NOTIFY_TOKEN') ?: getenv('DB_PASS')) ? "X-Notify-Token: $t\r\n" : ''),
             'content' => $body,
             'timeout' => 1.5, // absichtlich kurz - darf den eigentlichen Request nie spuerbar verzoegern
             'ignore_errors' => true,
@@ -85,30 +88,57 @@ function notify_change(string $type, array $payload): void
     }
 }
 
-// Fuehrt eine Feld-fuer-Feld compare-and-swap-Aktualisierung durch: die Aenderung wird nur
-// angewendet, wenn der Wert in der Datenbank noch dem entspricht, den der Client zuletzt
-// gesehen hat ($expectedOld). Ersetzt den kompletten JSON-Merge aus v1 durch eine einzige,
-// gezielte SQL-Anweisung. $allowedFields ist eine Positivliste (kein Feldname direkt vom
-// Client uebernehmen - SQL-Injection- und Berechtigungs-Schutz).
-function cas_update(PDO $pdo, string $table, int $id, string $field, array $allowedFields, $expectedOld, $newValue): array
+// ---------- Werte vereinheitlichen ----------
+// Browser und Datenbank schreiben denselben Wert unterschiedlich (true/1, "14:00"/"14:00:00", null/""). Verglichen und
+// gespeichert wird deshalb immer die einheitliche Form - sonst entstehen Konflikte, die keine sind.
+const FLAG_COLUMNS = ['done', 'pinned', 'locked', 'create_task'];
+const DATETIME_COLUMNS = ['start_at', 'end_at'];
+const DATE_COLUMNS = ['date', 'end_date'];
+const ID_COLUMNS = ['linked_task_id', 'main_contact_id', 'column_id', 'position'];
+
+function norm_value(string $column, $v): string
 {
-    if (!in_array($field, $allowedFields, true)) {
-        json_error("Feld '$field' ist fuer $table nicht erlaubt.", 400);
-    }
-    $stmt = $pdo->prepare("SELECT `$field` AS current_value, version FROM `$table` WHERE id = ? FOR UPDATE");
+    if (in_array($column, FLAG_COLUMNS, true)) return $v ? '1' : '0';
+    if ($v === null || $v === false) return '';
+    if ($v === true) return '1';
+    if (is_array($v)) return json_encode($v);
+    $v = (string)$v;
+    if (in_array($column, DATETIME_COLUMNS, true) && $v !== '') return substr(str_replace('T', ' ', $v), 0, 16);
+    if (in_array($column, DATE_COLUMNS, true)) return substr($v, 0, 10);
+    return $v;
+}
+// Wert, der in die Datenbank geschrieben wird
+function db_value(string $column, $v)
+{
+    $n = norm_value($column, $v);
+    if ($column === 'position' || in_array($column, FLAG_COLUMNS, true)) return (int)$n;
+    if ($n === '' && ($v === null || in_array($column, array_merge(DATETIME_COLUMNS, DATE_COLUMNS, ID_COLUMNS), true))) return null;
+    if (in_array($column, ID_COLUMNS, true)) return (int)$n;
+    return $n;
+}
+// Wert, wie ihn die Oberflaeche bekommt
+function out_value(string $column, $v)
+{
+    return $v !== null && in_array($column, DATETIME_COLUMNS, true) ? substr((string)$v, 0, 16) : $v;
+}
+
+// Compare-and-swap fuer ein einzelnes Feld: gespeichert wird nur, wenn in der Datenbank noch der Wert steht, den der
+// Client zuletzt gesehen hat. Steht der gewuenschte Wert schon da (wiederholte Anfrage), ist das ebenfalls ein Erfolg.
+// "position" ist reine Sortierung - dort gewinnt einfach der letzte. $field/$table kommen nur aus Positivlisten.
+function cas_update(PDO $pdo, string $table, int $id, string $field, $expectedOld, $newValue): array
+{
+    $stmt = $pdo->prepare("SELECT `$field` FROM `$table` WHERE id = ? FOR UPDATE");
     $stmt->execute([$id]);
-    $row = $stmt->fetch();
-    if (!$row) {
-        return ['status' => 'not_found'];
+    $row = $stmt->fetch(PDO::FETCH_NUM);
+    if (!$row) return ['status' => 'not_found'];
+    $cur = norm_value($field, $row[0]);
+    $new = db_value($field, $newValue);
+    if ($cur === norm_value($field, $new)) return ['status' => 'ok', 'value' => out_value($field, $new)];
+    if ($field !== 'position' && $cur !== norm_value($field, $expectedOld)) {
+        return ['status' => 'conflict', 'current_value' => out_value($field, $row[0])];
     }
-    // Lockerer Vergleich (==) statt strikt, da z.B. "0"/0/false aus JSON und aus der DB
-    // (die oft als String liefert) sonst faelschlich als "hat sich geaendert" gelten wuerden.
-    if ($row['current_value'] != $expectedOld) {
-        return ['status' => 'conflict', 'current_value' => $row['current_value']];
-    }
-    $upd = $pdo->prepare("UPDATE `$table` SET `$field` = ?, version = version + 1 WHERE id = ?");
-    $upd->execute([$newValue, $id]);
-    return ['status' => 'ok', 'new_value' => $newValue];
+    $pdo->prepare("UPDATE `$table` SET `$field` = ?" . ($table === 'files' ? '' : ', version = version + 1') . ' WHERE id = ?')->execute([$new, $id]);
+    return ['status' => 'ok', 'value' => out_value($field, $new)];
 }
 
 // Echte Besucher-Adresse: direkt per REMOTE_ADDR - ausser die Verbindung kommt aus dem privaten Netz

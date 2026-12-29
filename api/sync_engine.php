@@ -2,267 +2,137 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/crypto.php';
-
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/dav_client.php';
 
-// Gleiche Grundidee wie in v1 (siehe dortiger Kommentar): eine STABILE, aus Platz-/
-// Stadt-ID + Sektions-ID + eigener Zeilen-ID errechnete Dateikennung statt einer
-// zufaelligen - dieselbe Zeile ergibt so *immer* dieselbe Datei, unabhaengig davon, ob
-// zwischendurch mal was schiefgegangen ist. In v2 zusaetzlich einfacher: die Zeilen-ID ist
-// jetzt eine echte, stabile Datenbank-ID (nicht mehr eine im Client vergebene, die sich bei
-// einem verlorenen Speichervorgang theoretisch haette aendern koennen).
-function stable_uid(string $scope): string
-{
-    return substr(hash('sha256', $scope), 0, 24) . '@eventorg';
-}
-
-function content_hash(array $fields): string
-{
-    return md5(json_encode($fields));
-}
-
-// Nur ein Sync-Lauf pro Art gleichzeitig (Browser-Ausloeser, Sync-Dienst, Cronjob, Knopf) - sonst gaebe es
-// doppelte/gegenlaeufige Uebertragungen. Wer das Schloss nicht bekommt, ueberspringt den Lauf.
-function with_dav_lock(string $type, callable $fn): array
-{
-    $pdo = db();
-    $name = 'kanban_dav_' . $type;
-    $got = (int)$pdo->query('SELECT GET_LOCK(' . $pdo->quote($name) . ', 0)')->fetchColumn();
-    if ($got !== 1) return ['ok' => true, 'busy' => true, 'synced' => 0, 'failed' => 0, 'skipped' => 0, 'errors' => []];
-    try { return $fn(); }
-    finally { $pdo->query('SELECT RELEASE_LOCK(' . $pdo->quote($name) . ')')->fetchColumn(); }
-}
+// ============================================================================
+// DAV-Spiegel (nur App -> Server). Laeuft ausschliesslich im Sync-Dienst, nie im Browser-Request.
+//
+//   SOLL  = alle Termine/Kontakte aus der Datenbank, fertig als Datei gebaut (dav_desired)
+//   IST   = Tabelle dav_objects: was wir zuletzt erfolgreich auf den Server gelegt haben
+//
+// Jeder Lauf gleicht IST an SOLL an: neu/anders -> hochladen, nicht mehr im SOLL -> loeschen. Damit laufen Anlegen,
+// Aendern und Loeschen (auch von ganzen Karten, Sektionen und Staedten) ueber denselben Weg - es gibt nichts
+// vorzumerken, das vergessen werden koennte. Ohne Aenderungen spricht der schnelle Lauf gar nicht mit dem Server.
+//
+// Der volle Lauf prueft zusaetzlich die echte Dateiliste: fehlende und am Handy veraenderte Dateien werden wieder
+// hergestellt, Unbekanntes wird entfernt (Kalender/Adressbuch gehoeren allein dieser App).
+// ============================================================================
 
 function get_sync_config(PDO $pdo): array
 {
-    $row = $pdo->query('SELECT sync_config FROM settings WHERE id = 1')->fetch();
-    if (!$row || !$row['sync_config']) return [];
-    return sync_config_decode($row['sync_config']);
+    $raw = $pdo->query('SELECT sync_config FROM settings WHERE id = 1')->fetchColumn();
+    return $raw ? sync_config_decode((string)$raw) : [];
 }
 
-// Kuerzt ein DATETIME-Feld aus der Datenbank ("YYYY-MM-DD HH:MM:SS") auf das von
-// build_ics() erwartete Format ("YYYY-MM-DD HH:MM").
-function trim_datetime(?string $v): ?string
-{
-    return $v ? substr($v, 0, 16) : null;
-}
+const DAV_KINDS = [
+    'caldav' => ['ext' => '.ics', 'mime' => 'text/calendar; charset=utf-8', 'table' => 'appointments', 'stamp' => 'caldav_synced_at'],
+    'carddav' => ['ext' => '.vcf', 'mime' => 'text/vcard; charset=utf-8', 'table' => 'contacts', 'stamp' => 'carddav_synced_at'],
+];
 
-// Dateinamen, die aktuell auf dem DAV-Server liegen (Set). Fehlt eine bekannte Datei dort,
-// wird sie unabhaengig vom Hash neu hochgeladen (Selbstheilung, z.B. wenn der Server sie geloescht hat).
-function remote_file_set(array $cfg): array
+// SOLL-Zustand: [uid => ['id' => Zeilen-ID, 'label' => ..., 'body' => Dateiinhalt, 'hash' => Pruefsumme]]
+function dav_desired(PDO $pdo, string $type, array $cfg): array
 {
-    $set = [];
-    foreach (dav_list($cfg['url'], $cfg['username'] ?? '', $cfg['password'] ?? '') as $f) $set[$f] = true;
-    return $set;
-}
-
-function prune_unknown_remote_files(array $cfg, string $ext, array $knownFiles): array
-{
-    $remoteFiles = dav_list($cfg['url'], $cfg['username'] ?? '', $cfg['password'] ?? '');
-    $deleted = 0; $failed = 0; $errors = [];
-    foreach ($remoteFiles as $filename) {
-        if (substr($filename, -strlen($ext)) !== $ext) continue;
-        if (isset($knownFiles[$filename])) continue;
-        $res = dav_delete($cfg['url'], $cfg['username'] ?? '', $cfg['password'] ?? '', $filename);
-        if ($res['ok']) $deleted++; else { $failed++; $errors[] = "$filename: HTTP " . $res['code']; }
-    }
-    return ['checked' => count($remoteFiles), 'deleted' => $deleted, 'failed' => $failed, 'errors' => $errors];
-}
-
-// Vor jedem eigentlichen Sync zuerst die Liste ausstehender Loeschungen abarbeiten (Zeile
-// existiert nicht mehr, aber die UID auf dem externen Server muss trotzdem noch entfernt
-// werden - siehe pending_dav_deletions im Schema).
-function process_pending_deletions(PDO $pdo, array $cfg, string $type, string $ext): array
-{
-    $synced = 0; $failed = 0; $errors = [];
-    $stmt = $pdo->prepare('SELECT id, uid FROM pending_dav_deletions WHERE type = ?');
-    $stmt->execute([$type]);
-    foreach ($stmt->fetchAll() as $p) {
-        $res = dav_delete($cfg['url'], $cfg['username'] ?? '', $cfg['password'] ?? '', $p['uid'] . $ext);
-        if ($res['ok']) {
-            $synced++;
-            $pdo->prepare('DELETE FROM pending_dav_deletions WHERE id = ?')->execute([$p['id']]);
-        } else {
-            $failed++; $errors[] = "Löschen von {$p['uid']}: HTTP " . $res['code'];
+    $excluded = array_map('intval', (array)($cfg['excludedColumns'] ?? []));
+    $where = $excluded ? ' WHERE (s.card_id IS NULL OR c.column_id NOT IN (' . implode(',', $excluded) . '))' : '';
+    $from = ' JOIN sections s ON x.section_id = s.id LEFT JOIN cards c ON s.card_id = c.id' . $where;
+    $place = fn($r) => $r['card_id'] === null ? (string)$r['s_city'] : $r['c_city'] . ' - ' . $r['place_name'];
+    $cols = 's.card_id, s.city_name AS s_city, c.city_name AS c_city, c.place_name';
+    $out = [];
+    if ($type === 'caldav') {
+        foreach ($pdo->query("SELECT x.id, x.title, x.start_at, x.end_at, x.notes, $cols FROM appointments x$from")->fetchAll() as $a) {
+            if (empty($a['start_at'])) continue;   // ohne Beginn kein Kalendereintrag
+            $uid = "termin-{$a['id']}@eventorg";
+            $ev = ['uid' => $uid, 'summary' => $place($a) . ': ' . $a['title'], 'start' => $a['start_at'], 'end' => $a['end_at'], 'notes' => (string)$a['notes']];
+            $out[$uid] = ['id' => (int)$a['id'], 'label' => (string)$a['title'], 'event' => $ev, 'hash' => hash('sha256', build_calendar([$ev], 'x'))];
         }
+        return $out;
     }
-    return ['synced' => $synced, 'failed' => $failed, 'errors' => $errors];
+    $lists = [];
+    foreach (['phone', 'email'] as $f) {
+        foreach ($pdo->query("SELECT contact_id, $f AS v FROM contact_{$f}s WHERE $f <> '' ORDER BY position, id")->fetchAll() as $r) $lists[$f][$r['contact_id']][] = $r['v'];
+    }
+    foreach ($pdo->query("SELECT x.id, x.vorname, x.nachname, x.anrede, x.role, x.notes, $cols FROM contacts x$from")->fetchAll() as $c) {
+        $phones = $lists['phone'][$c['id']] ?? []; $emails = $lists['email'][$c['id']] ?? [];
+        if (!$phones && !$emails) continue;   // ohne Nummer und Mail auf dem Handy nutzlos
+        $uid = "kontakt-{$c['id']}@eventorg";
+        $vorname = $c['vorname'] ?: (in_array($c['anrede'], ['Herr', 'Frau'], true) && $c['nachname'] ? $c['anrede'] : '');
+        $body = build_vcard($uid, (string)$vorname, (string)$c['nachname'], $place($c), (string)$c['role'], $phones, $emails, (string)$c['notes']);
+        $out[$uid] = ['id' => (int)$c['id'], 'label' => trim($c['vorname'] . ' ' . $c['nachname']) ?: 'Kontakt', 'body' => $body, 'hash' => hash('sha256', $body)];
+    }
+    return $out;
 }
 
-function run_caldav_sync(bool $fullReconcile = true, bool $force = false): array
-{
-    return with_dav_lock('caldav', fn() => run_caldav_sync_impl($fullReconcile, $force));
-}
-
-function run_caldav_sync_impl(bool $fullReconcile, bool $force): array
+// Ein Abgleich. $full = echte Dateiliste des Servers mit pruefen.
+// Rueckgabe: ok (Server hat mitgespielt), synced, deleted, failed, errors[]
+function dav_sync(string $type, bool $full): array
 {
     $pdo = db();
-    $cfg = get_sync_config($pdo)['caldav'] ?? [];
-    if (empty($cfg['url'])) return ['ok' => false, 'error' => 'CalDAV-Server-URL fehlt in den Einstellungen.'];
-    $syncColumns = $cfg['syncColumns'] ?? null; // null = alle Spalten
+    $kind = DAV_KINDS[$type];
+    $res = ['ok' => true, 'synced' => 0, 'deleted' => 0, 'failed' => 0, 'errors' => []];
+    $cfg = get_sync_config($pdo)[$type] ?? [];
+    if (empty($cfg['url'])) return ['ok' => false, 'errors' => ['Server-URL fehlt in den Einstellungen.']] + $res;
+    $lock = $pdo->quote('kanban_dav_' . $type);
+    if ((int)$pdo->query("SELECT GET_LOCK($lock, 0)")->fetchColumn() !== 1) return $res + ['busy' => true];
+    try {
+        // Andere Adresse/anderer Zugang = anderer Server: die alte Bestandsliste gilt dort nicht
+        $target = hash('sha256', rtrim($cfg['url'], '/') . '|' . ($cfg['username'] ?? ''));
+        $pdo->prepare('DELETE FROM dav_objects WHERE type = ? AND target <> ?')->execute([$type, $target]);
 
-    $del = process_pending_deletions($pdo, $cfg, 'caldav', '.ics');
-    $synced = $del['synced']; $failed = $del['failed']; $skipped = 0; $errors = $del['errors'];
+        $remote = $full ? dav_list($cfg) : null;   // wirft bei Problemen - dann wird nichts angefasst
+        $want = dav_desired($pdo, $type, $cfg);
+        $st = $pdo->prepare('SELECT uid, hash, etag FROM dav_objects WHERE type = ?'); $st->execute([$type]);
+        $have = [];
+        foreach ($st->fetchAll() as $o) $have[$o['uid']] = $o;
 
-    $rows = $pdo->query(
-        'SELECT a.id, a.section_id, a.title, a.start_at, a.end_at, a.notes, a.caldav_uid, a.synced_hash,
-                s.card_id, s.city_name AS section_city_name, c.column_id, c.city_name AS card_city_name, c.place_name
-         FROM appointments a
-         JOIN sections s ON a.section_id = s.id
-         LEFT JOIN cards c ON s.card_id = c.id'
-    )->fetchAll();
+        $save = $pdo->prepare('REPLACE INTO dav_objects (type, uid, target, item_id, hash, etag, synced_at) VALUES (?, ?, ?, ?, ?, ?, NOW())');
+        $forget = $pdo->prepare('DELETE FROM dav_objects WHERE type = ? AND uid = ?');
+        $adopt = $pdo->prepare('UPDATE dav_objects SET etag = ? WHERE type = ? AND uid = ?');
+        $done = [];
+        $problem = function (string $label, array $r) use (&$res): void {
+            $res['failed']++; $res['errors'][] = "$label: " . dav_error_text($r);
+            if (dav_is_server_problem($r)) throw new RuntimeException($label . ': ' . dav_error_text($r));   // nicht jeden Eintrag einzeln auflaufen lassen
+        };
 
-    $updateStmt = $pdo->prepare('UPDATE appointments SET caldav_uid = ?, caldav_synced_at = NOW(), synced_hash = ? WHERE id = ?');
-    $knownFiles = [];
-    $remote = remote_file_set($cfg);
-    foreach ($rows as $appt) {
-        $isCityScope = $appt['card_id'] === null;
-        if (!$isCityScope && $syncColumns !== null && !in_array((int)$appt['column_id'], $syncColumns, true)) continue;
-        if (empty($appt['start_at'])) { $skipped++; continue; }   // Termin ohne Beginn kann nicht als Kalendereintrag gesendet werden
-        $scopeKey = $isCityScope ? 'city' . $appt['section_city_name'] : 'card' . $appt['card_id'];
-        $titlePrefix = $isCityScope ? $appt['section_city_name'] : ($appt['card_city_name'] . ' - ' . $appt['place_name']);
-        $uid = stable_uid("appt:$scopeKey:sec{$appt['section_id']}:item{$appt['id']}");
-        $knownFiles[$uid . '.ics'] = true;
-        $hash = content_hash([$titlePrefix, $appt['title'] ?? '', $appt['start_at'] ?? '', $appt['end_at'] ?? '', $appt['notes'] ?? '']);
-        $isMigration = !empty($appt['caldav_uid']) && $appt['caldav_uid'] !== $uid;
-        $missing = !isset($remote[$uid . '.ics']);
-        if (!$force && !$isMigration && !$missing && $appt['synced_hash'] === $hash) { $skipped++; continue; }
-        $title = $titlePrefix . ': ' . ($appt['title'] ?? '');
-        try {
-            $ics = build_ics($uid, $title, trim_datetime($appt['start_at']), trim_datetime($appt['end_at']), $appt['notes'] ?? '');
-            $res = dav_put($cfg['url'], $cfg['username'] ?? '', $cfg['password'] ?? '', $uid . '.ics', $ics, 'text/calendar; charset=utf-8');
-        } catch (Throwable $e) {   // ein fehlerhafter Eintrag darf den ganzen Lauf nicht abbrechen
-            $failed++; $errors[] = ($appt['title'] ?? 'Termin') . ': ' . $e->getMessage(); continue;
+        foreach ($want as $uid => $w) {
+            $h = $have[$uid] ?? null;
+            $file = $uid . $kind['ext'];
+            $same = $h && $h['hash'] === $w['hash'];
+            if ($same && $remote !== null) {
+                if (!array_key_exists($file, $remote)) $same = false;                                   // auf dem Server verschwunden
+                elseif ($h['etag'] === null) $adopt->execute([$remote[$file], $type, $uid]);            // Server nannte beim Hochladen keinen ETag
+                elseif ($remote[$file] !== null && dav_etag($remote[$file]) !== dav_etag($h['etag'])) $same = false;   // dort veraendert
+            }
+            if ($same) continue;
+            $r = dav_put($cfg, $file, $w['body'] ?? build_calendar([$w['event']]), $kind['mime']);
+            if (!$r['ok']) { $problem($w['label'], $r); continue; }
+            $save->execute([$type, $uid, $target, $w['id'], $w['hash'], $r['etag']]);
+            $res['synced']++; $done[] = $w['id'];
         }
-        if ($res['ok']) {
-            $synced++;
-            $updateStmt->execute([$uid, $hash, $appt['id']]);
-        } else {
-            $failed++; $errors[] = ($appt['title'] ?? 'Termin') . ': HTTP ' . $res['code'] . ($res['error'] ? ' (' . $res['error'] . ')' : '');
+        // Weg damit: was wir hochgeladen haben und nicht mehr gewollt ist - im vollen Lauf auch alles Unbekannte
+        $gone = [];
+        foreach ($have as $uid => $_) if (!isset($want[$uid])) $gone[$uid . $kind['ext']] = $uid;
+        foreach ($remote ?? [] as $file => $_) {
+            if (substr($file, -4) === $kind['ext'] && !isset($want[substr($file, 0, -4)])) $gone[$file] = substr($file, 0, -4);
         }
-    }
-
-    if ($fullReconcile) {
-        $prune = prune_unknown_remote_files($cfg, '.ics', $knownFiles);
-        $synced += $prune['deleted']; $failed += $prune['failed']; $errors = array_merge($errors, $prune['errors']);
-    }
-
-    return ['ok' => true, 'synced' => $synced, 'failed' => $failed, 'skipped' => $skipped, 'errors' => $errors];
-}
-
-function run_carddav_sync(bool $fullReconcile = true, bool $force = false): array
-{
-    return with_dav_lock('carddav', fn() => run_carddav_sync_impl($fullReconcile, $force));
-}
-
-function run_carddav_sync_impl(bool $fullReconcile, bool $force): array
-{
-    $pdo = db();
-    $cfg = get_sync_config($pdo)['carddav'] ?? [];
-    if (empty($cfg['url'])) return ['ok' => false, 'error' => 'CardDAV-Server-URL fehlt in den Einstellungen.'];
-    $syncColumns = $cfg['syncColumns'] ?? null;
-
-    $del = process_pending_deletions($pdo, $cfg, 'carddav', '.vcf');
-    $synced = $del['synced']; $failed = $del['failed']; $skipped = 0; $errors = $del['errors'];
-
-    $rows = $pdo->query(
-        'SELECT ct.id, ct.section_id, ct.vorname, ct.nachname, ct.anrede, ct.role, ct.notes, ct.carddav_uid, ct.synced_hash,
-                s.card_id, s.city_name AS section_city_name, c.column_id, c.city_name AS card_city_name, c.place_name
-         FROM contacts ct
-         JOIN sections s ON ct.section_id = s.id
-         LEFT JOIN cards c ON s.card_id = c.id'
-    )->fetchAll();
-
-    $phoneStmt = $pdo->prepare('SELECT phone FROM contact_phones WHERE contact_id = ? ORDER BY position');
-    $emailStmt = $pdo->prepare('SELECT email FROM contact_emails WHERE contact_id = ? ORDER BY position');
-    $updateStmt = $pdo->prepare('UPDATE contacts SET carddav_uid = ?, carddav_synced_at = NOW(), synced_hash = ? WHERE id = ?');
-    $knownFiles = [];
-    $remote = remote_file_set($cfg);
-    foreach ($rows as $contact) {
-        $isCityScope = $contact['card_id'] === null;
-        if (!$isCityScope && $syncColumns !== null && !in_array((int)$contact['column_id'], $syncColumns, true)) continue;
-        $scopeKey = $isCityScope ? 'city' . $contact['section_city_name'] : 'card' . $contact['card_id'];
-        $org = $isCityScope ? $contact['section_city_name'] : ($contact['card_city_name'] . ' - ' . $contact['place_name']);
-
-        $phoneStmt->execute([$contact['id']]);
-        $phones = array_column($phoneStmt->fetchAll(), 'phone');
-        $emailStmt->execute([$contact['id']]);
-        $emails = array_column($emailStmt->fetchAll(), 'email');
-        if (empty($phones) && empty($emails)) continue; // leere Kontakte ueberspringen, wie in v1
-
-        $uid = stable_uid("contact:$scopeKey:sec{$contact['section_id']}:item{$contact['id']}");
-        $knownFiles[$uid . '.vcf'] = true;
-        $hash = content_hash([
-            'v2', $org, $contact['anrede'] ?? '', $contact['vorname'] ?? '', $contact['nachname'] ?? '',
-            $contact['role'] ?? '', $phones, $emails, $contact['notes'] ?? '',
-        ]);
-        $isMigration = !empty($contact['carddav_uid']) && $contact['carddav_uid'] !== $uid;
-        $missing = !isset($remote[$uid . '.vcf']);
-        if (!$force && !$isMigration && !$missing && $contact['synced_hash'] === $hash) { $skipped++; continue; }
-
-        $anrede = $contact['anrede'] ?? '';
-        $vorname = $contact['vorname'] ?: (in_array($anrede, ['Herr', 'Frau', 'Divers'], true) ? $anrede : '');
-        $vcard = build_vcard(
-            $uid, $vorname, $contact['nachname'] ?? '', $org,
-            $contact['role'] ?? '', array_values(array_filter($phones)), array_values(array_filter($emails)),
-            $contact['notes'] ?? ''
-        );
-        try {
-            $res = dav_put($cfg['url'], $cfg['username'] ?? '', $cfg['password'] ?? '', $uid . '.vcf', $vcard, 'text/vcard; charset=utf-8');
-        } catch (Throwable $e) {
-            $failed++; $errors[] = ($contact['nachname'] ?? 'Kontakt') . ': ' . $e->getMessage(); continue;
+        foreach ($gone as $file => $uid) {
+            $r = dav_delete($cfg, $file);
+            if (!$r['ok']) { $problem("Löschen von $file", $r); continue; }
+            $forget->execute([$type, $uid]);
+            $res['deleted']++;
         }
-        if ($res['ok']) {
-            $synced++;
-            $updateStmt->execute([$uid, $hash, $contact['id']]);
-        } else {
-            $failed++; $errors[] = ($contact['nachname'] ?? 'Kontakt') . ': HTTP ' . $res['code'] . ($res['error'] ? ' (' . $res['error'] . ')' : '');
+    } catch (RuntimeException $e) {
+        if ($e instanceof PDOException) throw $e;
+        $res['ok'] = false;
+        if (!in_array($e->getMessage(), $res['errors'], true)) $res['errors'][] = $e->getMessage();
+    } finally {
+        if (!empty($done)) {   // Anzeige "Synchronisiert" in der App, live an alle offenen Browser
+            $in = implode(',', array_map('intval', $done));
+            $pdo->exec("UPDATE {$kind['table']} SET {$kind['stamp']} = NOW(), updated_at = updated_at WHERE id IN ($in)");
+            $at = $pdo->query('SELECT UNIX_TIMESTAMP()')->fetchColumn();
+            foreach (array_chunk($done, 500) as $ids) notify_change('dav_synced', ['table' => $kind['table'], 'ids' => $ids, 'at' => (int)$at]);
         }
+        $pdo->query("SELECT RELEASE_LOCK($lock)")->fetchColumn();
     }
-
-    if ($fullReconcile) {
-        $prune = prune_unknown_remote_files($cfg, '.vcf', $knownFiles);
-        $synced += $prune['deleted']; $failed += $prune['failed']; $errors = array_merge($errors, $prune['errors']);
-    }
-
-    return ['ok' => true, 'synced' => $synced, 'failed' => $failed, 'skipped' => $skipped, 'errors' => $errors];
-}
-
-function run_caldav_reconcile(): array
-{
-    $pdo = db();
-    $cfg = get_sync_config($pdo)['caldav'] ?? [];
-    if (empty($cfg['url'])) return ['ok' => false, 'error' => 'CalDAV-Server-URL fehlt in den Einstellungen.'];
-    // Bekannte Dateien muessen fuer den Reconcile-Knopf (ohne vorherigen Voll-Sync) frisch
-    // aus der Datenbank berechnet werden, exakt wie im eigentlichen Sync-Lauf oben.
-    $rows = $pdo->query(
-        'SELECT a.id, a.section_id, s.card_id, s.city_name AS section_city_name
-         FROM appointments a JOIN sections s ON a.section_id = s.id'
-    )->fetchAll();
-    $known = [];
-    foreach ($rows as $r) {
-        $scopeKey = $r['card_id'] === null ? 'city' . $r['section_city_name'] : 'card' . $r['card_id'];
-        $known[stable_uid("appt:$scopeKey:sec{$r['section_id']}:item{$r['id']}") . '.ics'] = true;
-    }
-    $result = prune_unknown_remote_files($cfg, '.ics', $known);
-    return array_merge(['ok' => true], $result);
-}
-
-function run_carddav_reconcile(): array
-{
-    $pdo = db();
-    $cfg = get_sync_config($pdo)['carddav'] ?? [];
-    if (empty($cfg['url'])) return ['ok' => false, 'error' => 'CardDAV-Server-URL fehlt in den Einstellungen.'];
-    $rows = $pdo->query(
-        'SELECT ct.id, ct.section_id, s.card_id, s.city_name AS section_city_name
-         FROM contacts ct JOIN sections s ON ct.section_id = s.id'
-    )->fetchAll();
-    $known = [];
-    foreach ($rows as $r) {
-        $scopeKey = $r['card_id'] === null ? 'city' . $r['section_city_name'] : 'card' . $r['card_id'];
-        $known[stable_uid("contact:$scopeKey:sec{$r['section_id']}:item{$r['id']}") . '.vcf'] = true;
-    }
-    $result = prune_unknown_remote_files($cfg, '.vcf', $known);
-    return array_merge(['ok' => true], $result);
+    return $res;
 }

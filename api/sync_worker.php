@@ -6,26 +6,36 @@ declare(strict_types=1);
 //   SYNC_FULL_EVERY  Sekunden zwischen vollen Abgleichen (Standard 900)
 // Beendet sich bei einem Datenbankfehler - Docker startet den Dienst dann neu.
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
-require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/sync_engine.php';
 require_once __DIR__ . '/sync_worker_lib.php';
 
 $interval = max(2, (int)(getenv('SYNC_INTERVAL') ?: 10));
 $fullEvery = max(60, (int)(getenv('SYNC_FULL_EVERY') ?: 900));
 $state = [];
-fwrite(STDOUT, '[sync ' . date('H:i:s') . "] Start: Takt {$interval}s, voller Abgleich alle {$fullEvery}s\n");
-$runner = function (string $type, bool $full): array {
-    return $type === 'caldav' ? run_caldav_sync($full, $full) : run_carddav_sync($full, $full);
-};
-while (true) {
-    try {
-        $cfg = get_sync_config(db());
-        foreach (sync_worker_tick($cfg, $state, time(), $fullEvery, $runner) as $line) {
-            fwrite(STDOUT, '[sync ' . date('H:i:s') . "] $line\n");
+$say = fn(string $m) => fwrite(STDOUT, '[sync ' . date('H:i:s') . "] $m\n");
+$say("Start: Takt {$interval}s, voller Abgleich alle {$fullEvery}s");
+try {
+    $pdo = db();
+    $askedAt = [];
+    $report = function (string $type, array $res, bool $asked) use ($pdo, &$askedAt) {
+        $good = $res['ok'] && !$res['failed'];
+        $changed = $res['synced'] || $res['deleted'] || $asked;
+        $pdo->prepare('UPDATE dav_state SET last_ok_at = IF(?, NOW(), last_ok_at), last_error = ?, last_synced = IF(?, ?, last_synced), last_deleted = IF(?, ?, last_deleted) WHERE type = ?')
+            ->execute([(int)$good, $good ? null : implode('; ', array_slice($res['errors'], 0, 3)), (int)$changed, $res['synced'], (int)$changed, $res['deleted'], $type]);
+        // Auftrag nur abhaken, wenn inzwischen kein neuer kam
+        if ($asked) $pdo->prepare('UPDATE dav_state SET requested_at = NULL WHERE type = ? AND requested_at = ?')->execute([$type, $askedAt[$type]]);
+    };
+    while (true) {
+        $askedAt = $pdo->query('SELECT type, requested_at FROM dav_state')->fetchAll(PDO::FETCH_KEY_PAIR);
+        $pdo->exec('UPDATE dav_state SET heartbeat_at = NOW()');
+        foreach (sync_worker_tick(get_sync_config($pdo), $state, time(), $fullEvery, $askedAt, 'dav_sync', $report) as $line) $say($line);
+        // Bis zum naechsten Takt jede Sekunde nachsehen, ob jemand auf "Jetzt synchronisieren" gedrueckt hat
+        for ($i = 0; $i < $interval; $i++) {
+            sleep(1);
+            if ($pdo->query('SELECT COUNT(*) FROM dav_state WHERE requested_at IS NOT NULL')->fetchColumn() > 0) break;
         }
-    } catch (Throwable $e) {
-        fwrite(STDERR, '[sync] Fehler: ' . $e->getMessage() . "\n");
-        exit(1);
     }
-    sleep($interval);
+} catch (Throwable $e) {
+    fwrite(STDERR, '[sync] Fehler: ' . $e->getMessage() . "\n");
+    exit(1);
 }

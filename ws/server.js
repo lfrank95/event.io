@@ -151,6 +151,7 @@ server.on('upgrade', (req, socket) => {
 
   socket.on('data', (chunk) => {
     buffer = Buffer.concat([buffer, chunk]);
+    if (buffer.length > 256 * 1024) { socket.destroy(); return; } // so grosse Nachrichten schickt die App nie
     let frame;
     while ((frame = decodeFrame(buffer)) !== null) {
       buffer = frame.rest;

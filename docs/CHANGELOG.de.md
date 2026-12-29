@@ -242,3 +242,23 @@ aber auch den ws-Container neu bauen (Stack mit --build).
   Termin-/Kontaktdatei dort, wird sie neu hochgeladen – auch wenn sich im Kanban nichts geaendert hat
   (vorher: gleicher Hash => uebersprungen, die Datei blieb dauerhaft weg).
 - Aenderungen an compose, .env oder DB: keine.
+
+## Paket 29 – Großer Umbau: kein Datenverlust, DAV-Sync neu, Mehrbenutzer
+**Neu gebaut**
+- Vorläufige IDs im Browser sind negativ und stoßen nie mit echten zusammen. Jede Neuanlage trägt einen Schlüssel: nochmal speichern nach einer Zeitüberschreitung legt nichts doppelt an.
+- Stadt umbenennen/zusammenführen macht der Server in einer Transaktion (`rename_city`), nichts wird gelöscht oder neu angelegt.
+- DAV: nur noch der Dienst `sync` spricht mit dem DAV-Server. Soll-Ist-Abgleich über die Tabelle `dav_objects`; Löschen ganzer Karten/Städte kommt in Sekunden an. Ist die Dateiliste nicht lesbar, wird nichts angefasst. „Jetzt synchronisieren“ beauftragt den Dienst und zeigt Ergebnis bzw. Fehler.
+- Nachladen ist ein Drei-Wege-Abgleich: offene Formulare und ungespeicherte Eingaben bleiben erhalten.
+
+**Behoben**
+- Uploads lagen neben dem Docker-Volume (nicht im Backup, nach Neubau weg) – jetzt im Volume.
+- Haken/Pin entfernen, Termin zweimal verschieben, Spalte löschen, Datei umbenennen, Upload in neue Sektion, verknüpfte Aufgabe.
+- Enddatum/Vorgabezeit/Zeiträume um 1–2 Stunden bzw. einen Tag verschoben. Das Ende wandert mit dem Beginn mit.
+- Notizen/Adresse/Stadt-Block: Rückfrage beim Schließen. Sitzung abgelaufen: Anmeldung über der App, Eingaben bleiben.
+- WebSocket: nach Unterbrechung wird nachgeladen, Hinweis bei Ausfall, nur eine Verbindung.
+- Gelöschte Benutzer sind sofort draußen; neues Passwort meldet alle Geräte ab; „Angemeldet bleiben“ verträgt gleichzeitige Anfragen.
+- Suche nach Ansprechpartnern, Hauptkontakt in der Serienmail, Bcc und Kalenderanhang, Änderungsprotokoll, Kartenreihenfolge.
+
+**Einstellungen:** Synchronisation nur noch „Automatisch“ oder „Aus“; Spalten werden abgewählt statt ausgewählt (neue sind automatisch dabei).
+
+**Deploy:** `app`, `sync` und `ws` neu bauen. Datenbank passt sich selbst an. `CRON_TOKEN` wird nicht mehr gebraucht (`cron_sync.php` entfällt). Tests: `tests/run.sh`.

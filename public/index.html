@@ -837,6 +837,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
 .user-mgmt-username { font-weight: 400; color: var(--text-dim); font-size: 12px; }
 
 /* Login */
+.login-screen.relogin { position: fixed; inset: 0; z-index: 10000; }
 .login-screen {
   height: 100dvh; display: flex; align-items: center; justify-content: center;
   background:
@@ -1222,7 +1223,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       </div>
 
       <div id="mm-step-preview" class="hidden">
-        <p class="hint">Jede Mail einzeln ansehen, bevor irgendwas verschickt wird. BCC geht automatisch an dich selbst.</p>
+        <p class="hint">Jede Mail einzeln ansehen, bevor irgendwas verschickt wird. Eine Kopie (Bcc) geht automatisch an die Absender-Adresse aus den SMTP-Einstellungen.</p>
         <div id="mm-preview-list" class="mm-preview-layout"></div>
         <div class="modal-footer">
           <button type="button" id="mm-back-btn" class="btn-ghost">Zurück</button>
@@ -1233,13 +1234,12 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>
+<script src="vendor/sortable-1.15.2.min.js"></script>
 <script>
 (function () {
   'use strict';
 
-  // ---------- Synchronisations-Engine v2 (siehe frontend-sync/ im Projekt fuer die
-  // isoliert getesteten Quelldateien - hier 1:1 uebernommen) ----------
+  // ---------- Synchronisations-Engine v2 ----------
   // ============================================================================
   // Synchronisations-Engine v2 - ersetzt das v1-Verhalten "kompletten Zustand als
   // ein JSON-Blob speichern" durch gezielte, einzelne API-Aufrufe pro Aenderung,
@@ -1300,7 +1300,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   const SYNC_CUSTOMFIELD_FIELDS = ['name', 'value', 'type', 'pinned', 'position'];
   const SYNC_SECTION_FIELDS = ['name', 'locked', 'position'];
   const SYNC_SHOWDATE_FIELDS = ['mode', 'date', 'end_date', 'dates', 'pinned', 'position'];
-  const SYNC_CARD_SIMPLE_FIELDS = ['column_id', 'position', 'description', 'address_street', 'address_plz', 'address_city', 'placeType', 'bundeslandOverride', 'mainContactId'];
+  const SYNC_CARD_SIMPLE_FIELDS = ['column_id', 'position', 'description', 'address_street', 'address_plz', 'address_city', 'placeType', 'bundeslandOverride'];
 
   function syncDiffContact(sectionId, oldC, newC, ops) {
     if (!oldC) {
@@ -1345,8 +1345,8 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       syncDiffFields('sections', sid, oldS, newS, SYNC_SECTION_FIELDS, ops);
     }
     syncDiffContactList(sid, oldS?.contacts, newS.contacts, ops);
-    syncDiffSimpleChildList(oldS?.appointments, newS.appointments, 'appointments', 'appointment', 'section_id', sid, SYNC_APPOINTMENT_FIELDS, ops);
     syncDiffSimpleChildList(oldS?.checklist, newS.checklist, 'checklist_items', 'checklist_item', 'section_id', sid, SYNC_CHECKLIST_FIELDS, ops);
+    syncDiffSimpleChildList(oldS?.appointments, newS.appointments, 'appointments', 'appointment', 'section_id', sid, SYNC_APPOINTMENT_FIELDS, ops);
     syncDiffSimpleChildList(oldS?.customFields, newS.customFields, 'custom_fields', 'custom_field', 'section_id', sid, SYNC_CUSTOMFIELD_FIELDS, ops);
     syncDiffFilesList(oldS?.files, newS.files, ops);
   }
@@ -1377,6 +1377,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       }
     }
     syncDiffSectionList('card_id', cid, oldCard?.sections, newCard.sections, ops);
+    if (oldCard) syncDiffFields('cards', cid, oldCard, newCard, ['mainContactId'], ops); // nach den Kontakten: kann auf einen neuen verweisen
     syncDiffSimpleChildList(oldCard?.show_dates, newCard.show_dates, 'show_dates', 'show_date', 'card_id', cid, SYNC_SHOWDATE_FIELDS, ops);
   }
 
@@ -1427,7 +1428,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       ...Object.keys(newState.cityData || {}),
       ...(newState.cards || []).map(c => c.group_name).filter(Boolean),
     ]);
-    for (const name of newCities) { if (!oldCities.has(name)) ops.push({ type: 'create_city', name, columnId: newState.cityData?.[name]?.column_id ?? null }); }
+    for (const name of newCities) { if (!oldCities.has(name)) ops.push({ type: 'create_city', name, columnId: newState.cityData?.[name]?.column_id ?? (newState.cards || []).find(c => c.group_name === name)?.column_id ?? null }); }
 
     const oldCardMap = syncById(oldState.cards);
     const newCardMap = syncById(newState.cards);
@@ -1443,22 +1444,34 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     return ops;
   }
 
-  // Fuehrt die Operationen sequentiell aus und schreibt dabei temporaere (lokale) IDs auf die
-  // echten, vom Server vergebenen IDs um - $apiCall: (action, body) => Promise<Antwort>.
+  // Verweise auf andere Eintraege (koennen auf eine noch vorlaeufige ID zeigen)
+  const isRefField = (f) => f.endsWith('_id') || f === 'mainContactId';
+  const isTempId = (v) => typeof v === 'number' && v < 0;
+  // Kennung dieses Browser-Tabs: zusammen mit der vorlaeufigen ID ergibt sie fuer jede Neuanlage einen eindeutigen Schluessel.
+  // Kommt eine Antwort nicht an und es wird nochmal gespeichert, legt der Server deshalb nichts doppelt an.
+  const TAB_KEY = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+
+  // Fuehrt die Operationen nacheinander aus und ersetzt dabei vorlaeufige (negative) IDs durch die echten vom Server.
   async function syncExecuteOps(ops, apiCall) {
     const idMap = new Map();
     const resolve = (val) => (idMap.has(val) ? idMap.get(val) : val);
     const errors = [];
+    const parentMissing = () => { throw new Error('Das übergeordnete Element konnte nicht gespeichert werden.'); };
     for (const op of ops) {
       try {
+        let res = null;
         if (op.type === 'patch') {
-          const id = resolve(op.id);
-          const res = await apiCall('patch', { table: op.table, id, field: op.field, expected_old: op.expected_old, new_value: op.new_value });
-          if (res && res.conflict) errors.push({ op, conflict: res.current_value });
+          let value = op.new_value;
+          if (isRefField(op.field)) { value = resolve(value); if (isTempId(value)) parentMissing(); }
+          if (isTempId(resolve(op.id))) parentMissing();
+          res = await apiCall('patch', { table: op.table, id: resolve(op.id), field: op.field, expected_old: op.expected_old, new_value: value });
         } else if (op.type === 'create') {
           const fields = {};
-          for (const k of Object.keys(op.fields)) fields[k] = resolve(op.fields[k]);
-          const res = await apiCall('create', { entity: op.entity, ...fields });
+          for (const k of Object.keys(op.fields)) {
+            fields[k] = isRefField(k) ? resolve(op.fields[k]) : op.fields[k];
+            if (isRefField(k) && isTempId(fields[k])) parentMissing();
+          }
+          res = await apiCall('create', { entity: op.entity, op_key: TAB_KEY + op.tempId, ...fields });
           idMap.set(op.tempId, res.id);
         } else if (op.type === 'delete') {
           await apiCall('delete', { table: op.table, id: resolve(op.id) });
@@ -1467,14 +1480,18 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
         } else if (op.type === 'delete_city') {
           await apiCall('delete_city', { name: op.name });
         } else if (op.type === 'replace_list') {
-          const res = await apiCall('replace_list', { entity: op.entity, parent_id: resolve(op.parentId), values: op.values, expected_old: op.expected_old });
-        if (res && res.conflict) errors.push({ op, conflict: res.current_value });
+          if (isTempId(resolve(op.parentId))) parentMissing();
+          res = await apiCall('replace_list', { entity: op.entity, parent_id: resolve(op.parentId), values: op.values, expected_old: op.expected_old });
         } else if (op.type === 'patch_settings') {
-          const res = await apiCall('patch_settings', { field: op.field, value: op.value, expected_old: op.expected_old });
-        if (res && res.conflict) errors.push({ op, conflict: res.current_value });
+          res = await apiCall('patch_settings', { field: op.field, value: op.value, expected_old: op.expected_old });
         }
+        if (res && res.conflict) errors.push({ op, conflict: res.current_value });
       } catch (e) {
-        errors.push({ op, error: e.message });
+        errors.push({ op, error: e.message, gone: e.status === 404 });
+        if (e.auth || e.network) { // nicht angemeldet / Server weg: der Rest wuerde genauso scheitern
+          ops.slice(ops.indexOf(op) + 1).forEach(rest => errors.push({ op: rest, error: e.message }));
+          break;
+        }
       }
     }
     return { idMap, errors };
@@ -1491,6 +1508,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       for (const a of sec.appointments || []) byTableId.set('appointments:' + a.id, { item: a, parentList: sec.appointments });
       for (const k of sec.checklist || []) byTableId.set('checklist_items:' + k.id, { item: k, parentList: sec.checklist });
       for (const f of sec.customFields || []) byTableId.set('custom_fields:' + f.id, { item: f, parentList: sec.customFields });
+      for (const f of sec.files || []) byTableId.set('files:' + f.id, { item: f, parentList: sec.files });
     };
     for (const card of state.cards || []) {
       byTableId.set('cards:' + card.id, { item: card, parentList: state.cards });
@@ -1501,6 +1519,19 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       for (const sec of state.cityData[cityName].sections || []) indexSection(sec, state.cityData[cityName].sections);
     }
     return byTableId;
+  }
+
+  // Stadt in einem Stand (sichtbarer Zustand oder Basis) umbenennen bzw. mit einer vorhandenen zusammenlegen
+  function renameCityIn(tree, oldName, newName) {
+    (tree.cards || []).forEach(c => { if (c.group_name === oldName) c.group_name = newName; });
+    const old = tree.cityData[oldName];
+    if (!old || oldName === newName) return;
+    const target = tree.cityData[newName];
+    if (target) {
+      target.sections = [...(target.sections || []), ...(old.sections || [])];
+      if (old.history || target.history) target.history = [...(old.history || []), ...(target.history || [])].sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    } else tree.cityData[newName] = old;
+    delete tree.cityData[oldName];
   }
 
   // Wendet eine ankommende Nachricht an - gibt true (neu rendern), false (nichts geaendert)
@@ -1534,6 +1565,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       contactEntry.item[payload.entity === 'contact_phone' ? 'phones' : 'emails'] = payload.values;
       return true;
     }
+    if (type === 'rename_city') { renameCityIn(state, payload.old, payload.new); return true; }
     if (type === 'create') return 'needs_full_resync';
     return false;
   }
@@ -1545,7 +1577,43 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   let currentUsername = '';
   let currentFullName = '';
   let currentUserRole = 'user';
+  // Sitzung abgelaufen: erst still erneuern ("Angemeldet bleiben"), sonst Anmeldemaske UEBER der App zeigen -
+  // der Zustand dahinter samt ungespeicherter Eingaben bleibt vollstaendig erhalten.
+  let renewing = null;
+  function renewSession() {
+    renewing = renewing || (async () => {
+      try {
+        const res = await fetch('me.php', { credentials: 'same-origin', cache: 'no-store' });
+        if (res.status === 401) { showReLogin(); return false; }
+        if (!res.ok) return false;
+        const data = await res.json();
+        if (currentUsername && data.username !== currentUsername) { location.reload(); return false; }
+        csrfToken = data.csrf;
+        return true;
+      } catch (e) { return false; }
+      finally { setTimeout(() => { renewing = null; }, 0); }
+    })();
+    return renewing;
+  }
+  let appStarted = false;
+  function showReLogin() {
+    if (!appStarted) return;
+    document.getElementById('login-error').textContent = 'Deine Sitzung ist abgelaufen – bitte neu anmelden. Deine Eingaben bleiben erhalten.';
+    document.getElementById('login-username').value = currentUsername;
+    document.getElementById('login-screen').classList.remove('hidden');
+    document.getElementById('login-screen').classList.add('relogin');
+    document.getElementById('login-password').focus();
+  }
   async function apiCall(action, opts = {}) {
+    try { return await apiCallOnce(action, opts); }
+    catch (e) {
+      if (action === 'login' || action === 'me' || !(e.status === 401 || e.csrf)) throw e;
+      if (await renewSession()) return apiCallOnce(action, opts);
+      const err = new Error('Sitzung abgelaufen – bitte neu anmelden, dann nochmal speichern.');
+      err.auth = true; throw err;
+    }
+  }
+  async function apiCallOnce(action, opts = {}) {
     const { method = 'GET', body, timeoutMs = 15000, replacer } = opts;
     const headers = { 'Content-Type': 'application/json' };
     if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
@@ -1565,8 +1633,8 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
         signal: controller.signal,
       });
     } catch (e) {
-      if (e.name === 'AbortError') throw new Error('Zeitüberschreitung – Server hat nicht rechtzeitig geantwortet.');
-      throw e;
+      if (e.name === 'AbortError') { const t = new Error('Zeitüberschreitung – Server hat nicht rechtzeitig geantwortet.'); t.network = true; throw t; }
+      const n = new Error('Server nicht erreichbar.'); n.network = true; throw n;
     } finally {
       clearTimeout(timer);
     }
@@ -1585,7 +1653,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       const err = new Error(data.error || ('Fehler (' + res.status + ')'));
       err.status = res.status;
       if (data.conflict || res.status === 409) { err.conflict = true; err.currentValue = data.current_value; }
-      if (data.reload) err.reload = true;
+      if (data.csrf) err.csrf = true;
       throw err;
     }
     return data;
@@ -1605,16 +1673,6 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     };
     textEl.textContent = labels[state] || '';
   }
-  // ---------- Zuverlaessiges Speichersystem ----------
-  // Statt uns darauf zu verlassen, dass an jeder Stelle im Code, die etwas aendert,
-  // manuell an scheduleSave() gedacht wird (das haben wir mehrfach vergessen - Sektion
-  // umbenennen, Beschreibungsfeld, Spaltenname...), gibt es jetzt zusaetzlich ein
-  // Sicherheitsnetz: der aktuelle Zustand wird laufend mit dem zuletzt tatsaechlich
-  // gespeicherten verglichen. Weicht er ab, wird gespeichert - unabhaengig davon, ob
-  // irgendwo im Code explizit scheduleSave() aufgerufen wurde oder nicht. Das faengt
-  // strukturell auch kuenftig neu hinzukommende Faelle ab, nicht nur die, die wir schon
-  // gefunden haben.
-  let lastSavedSnapshot = null;
   // ---------- Debug-Modus ----------
   // Rein lokal im Browser gespeichert (nicht Teil der App-Daten) - macht den kompletten
   // Speicher-Kreislauf in der Konsole nachvollziehbar: was wird als Basis mitgeschickt, was
@@ -1635,13 +1693,6 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     if (!debugMode) return;
     console.warn('%c[Debug] ⚠', 'color:#ff5050;font-weight:bold;', ...args);
   }
-  // Bereits als Objekt geparste Version von lastSavedSnapshot - wird als Basis fuer den
-  // naechsten Speichervorgang gebraucht (3-Wege-Merge); als Cache gehalten, damit nicht bei
-  // jedem einzelnen Speichern erneut geparst werden muss.
-  let lastSavedStateObj = null;
-  // Versionsnummer des zuletzt vom Server gesehenen Standes - Schutz gegen mehrere
-  // gleichzeitig offene Tabs/Geraete (siehe api.php 'save'-Aktion fuer Details).
-  let currentDataVersion = -1;
   // Aktualisiert verschachtelte Daten AN ORT UND STELLE statt sie komplett durch neue
   // Objekte zu ersetzen. Der Grund: ein gerade geoeffnetes Detailfenster haelt eine
   // Referenz auf sein Karten-/Sektions-/Kontakt-Objekt. Wuerde man bei jeder
@@ -1652,12 +1703,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   // Element fuer Element abgeglichen (bestehende Objekte bleiben dieselbe Referenz, werden
   // nur mit den neuen Werten befuellt), einfache Listen (z.B. Telefonnummern) werden ganz
   // ersetzt.
-  // "shouldProtect(item, key)": optionale Zusatzpruefung des Aufrufers, ob ein Eintrag
-  // erhalten bleiben soll, obwohl er im neuen Stand fehlt (zusaetzlich zur eingebauten
-  // "wird gerade bearbeitet"-Pruefung unten) - genutzt fuer die gerade geoeffnete Karte/
-  // Stadt, die ja auch geschuetzt sein soll, obwohl an IHR selbst nicht zwingend gerade ein
-  // einzelnes Feld im "Bearbeiten-Modus" steht.
-  function deepMergeInPlace(target, source, shouldProtect) {
+  function deepMergeInPlace(target, source) {
     if (Array.isArray(source)) {
       if (!Array.isArray(target)) return source;
       // WICHTIG: nicht nur die ankommende Liste anschauen, um zu erkennen "ist das eine
@@ -1676,28 +1722,23 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
           if (item && typeof item === 'object' && 'id' in item) {
             seenIds.add(item.id);
             const existing = byId.get(item.id);
-            if (existing) return deepMergeInPlace(existing, item, shouldProtect);
+            if (existing) return deepMergeInPlace(existing, item);
           }
           return item;
         });
-        // Eintraege, die HIER gerade aktiv bearbeitet werden (z.B. Kontakt mitten im
-        // Bearbeiten-Modus, Datei wird gerade umbenannt) ODER vom Aufrufer als "gerade in
-        // Benutzung" markiert wurden (z.B. die gerade geoeffnete Karte), aber im neu
-        // ankommenden Stand fehlen (z.B. von jemand anderem inzwischen geloescht), NICHT
-        // stillschweigend verwerfen - das wuerde eine laufende Eingabe/Ansicht unbemerkt
-        // zunichtemachen. Stattdessen erhalten; der naechste eigene Speichervorgang klaert
-        // "geloescht vs. gleichzeitig bearbeitet" dann ganz normal ueber den Server-Merge
-        // (der dafuer schon eine Regel hat: bearbeitet gewinnt).
         target.forEach(x => {
           if (x && typeof x === 'object' && 'id' in x && !seenIds.has(x.id)) {
-            const editing = x._editMode || x._renaming || x._dirty || x._justCreated || x.editing;
-            if (editing || (shouldProtect && shouldProtect(x))) merged.push(x);
+            // Nur eigene, noch nie gespeicherte Eintraege (negative ID) bleiben. Was der Server nicht mehr kennt, ist geloescht -
+            // es hier festzuhalten wuerde den Eintrag beim naechsten Speichern wieder anlegen.
+            if (isTempId(x.id)) merged.push(x);
           }
         });
         target.length = 0;
         target.push(...merged);
         return target;
       }
+      // Leere Eingabezeilen (Telefon/E-Mail) im offenen Formular nicht wegnehmen, wenn sich inhaltlich nichts geaendert hat
+      if (JSON.stringify(target.filter(v => v !== '')) === JSON.stringify(source)) return target;
       target.length = 0;
       target.push(...source);
       return target;
@@ -1705,11 +1746,11 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     if (source && typeof source === 'object') {
       if (!target || typeof target !== 'object') return source;
       Object.keys(target).forEach(k => {
-        if (!(k in source) && !(shouldProtect && shouldProtect(target[k], k))) delete target[k];
+        if (!(k in source) && !isLocalOnlyKey(k)) delete target[k];
       });
       Object.keys(source).forEach(k => {
         const sv = source[k];
-        target[k] = (sv && typeof sv === 'object') ? deepMergeInPlace(target[k], sv, shouldProtect) : sv;
+        target[k] = (sv && typeof sv === 'object') ? deepMergeInPlace(target[k], sv) : sv;
       });
       return target;
     }
@@ -1740,10 +1781,9 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     if (lastSyncedState === null) return false;
     return syncDiffState(lastSyncedState, JSON.parse(JSON.stringify(currentStateSnapshot(), stripLocalOnlyReplacer))).length > 0;
   }
-  function updateUnsavedIndicator() {
-    if (lastSyncedState === null || lastSaveFailed) return;
-    if (hasUnsavedChanges()) setSyncStatus('pending');
-  }
+  // Rein lokale Kennzeichen (offenes Formular, aufgeklappt, Upload laeuft ...) - gehoeren weder in den Vergleich noch duerfen
+  // sie beim Nachladen verschwinden.
+  function isLocalOnlyKey(k) { return k.startsWith('_') || k === 'editing' || k === 'priceMode' || k === 'priceInput'; }
 
   // Kleiner Adapter: syncExecuteOps() erwartet (action, body) => Promise<Antwort> - apiCall()
   // erwartet (action, opts). Conflict-Antworten (409) sollen dabei nicht als Fehler
@@ -1800,18 +1840,17 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   function selectOps(allOps, pred) {
     const chosen = new Set();
     allOps.forEach((op, i) => { if (pred(op)) chosen.add(i); });
-    let changed = true;
-    while (changed) {
-      changed = false;
-      allOps.forEach((op, i) => {
-        if (op.type !== 'create' || chosen.has(i)) return;
-        for (const j of chosen) {
-          const o = allOps[j];
-          if (o.type !== 'create') continue;
-          const refs = Object.entries(o.fields).filter(([k]) => k.endsWith('_id')).map(([, v]) => v);
-          if (refs.includes(op.tempId)) { chosen.add(i); changed = true; break; }
-        }
-      });
+    const creates = new Map();
+    allOps.forEach((op, i) => { if (op.type === 'create') creates.set(op.tempId, i); });
+    const queue = [...chosen];
+    while (queue.length) {
+      const o = allOps[queue.pop()];
+      const refs = o.type === 'create' ? Object.entries(o.fields).filter(([k]) => isRefField(k)).map(([, v]) => v)
+        : o.type === 'patch' ? [o.id, isRefField(o.field) ? o.new_value : null] : o.type === 'replace_list' ? [o.parentId] : [];
+      refs.forEach(v => { if (creates.has(v) && !chosen.has(creates.get(v))) { chosen.add(creates.get(v)); queue.push(creates.get(v)); } });
+      // eine neue Karte braucht ihre (evtl. ebenfalls neue) Stadt
+      const city = o.type === 'create' ? o.fields.city_name : o.type === 'patch' && o.field === 'group_name' ? o.new_value : null;
+      if (city) allOps.forEach((c, i) => { if (c.type === 'create_city' && c.name === city) chosen.add(i); });
     }
     return allOps.filter((_, i) => chosen.has(i));
   }
@@ -1830,7 +1869,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       if (failed.has(op)) continue;
       const bIdx = syncBuildIndex(base);
       if (op.type === 'patch') {
-        const b = bIdx.get(op.table + ':' + R(op.id)); if (b) b.item[op.field] = (op.new_value !== null && typeof op.new_value === 'object') ? JSON.parse(JSON.stringify(op.new_value)) : op.new_value;
+        const b = bIdx.get(op.table + ':' + R(op.id)); if (b && isRefField(op.field)) b.item[op.field] = R(op.new_value); else if (b) b.item[op.field] = (op.new_value !== null && typeof op.new_value === 'object') ? JSON.parse(JSON.stringify(op.new_value)) : op.new_value;
       } else if (op.type === 'delete') {
         const b = bIdx.get(op.table + ':' + R(op.id));
         if (b) { const i = b.parentList.indexOf(b.item); if (i !== -1) b.parentList.splice(i, 1); }
@@ -1848,6 +1887,12 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
         if (!live) continue;
         const item = stripChildren(live.item);
         const f = op.fields;
+        // gespeichert ist, was abgeschickt wurde - nicht, was seitdem weitergetippt wurde
+        Object.keys(f).forEach(k => {
+          const lk = { city_name: 'group_name', place_name: 'subgroup_name' }[k] || k;
+          if (table === 'sections' && k === 'city_name') return;
+          if (lk in item) item[lk] = isRefField(k) ? R(f[k]) : (f[k] !== null && typeof f[k] === 'object' ? JSON.parse(JSON.stringify(f[k])) : f[k]);
+        });
         if (table === 'columns_tbl') { base.columns.push(item); continue; }
         if (table === 'cards') { base.cards.push(item); continue; }
         if (table === 'sections') {
@@ -1871,10 +1916,10 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   }
   let lastSaveOutcome = { ok: true, message: '' };
   async function doSave(pred, label) {
-    if (lastSyncedState === null) return;
+    if (lastSyncedState === null) { showSaveToast('Nicht gespeichert: der aktuelle Stand konnte noch nicht geladen werden.', true); return; }
     const ops = selectOps(currentDiff(), pred);
     if (ops.length === 0) { lastSaveOutcome = { ok: true, message: '', noop: true }; return; }
-    saveInFlight = true;
+    saveInFlight = true; stateEpoch++;
     setSyncStatus('saving');
     const debugStart = debugMode ? Date.now() : 0;
     if (debugMode) debugLog('Speichern gestartet.', { was: label, operationen: ops });
@@ -1887,6 +1932,13 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       const isConflict = (e) => e.conflict !== undefined && (e.op.type === 'patch' || e.op.type === 'replace_list' || e.op.type === 'patch_settings');
       const conflicts = errors.filter(isConflict);
       const hardErrors = errors.filter(e => !isConflict(e));
+      // Eintrag wurde inzwischen von jemand anderem geloescht: hier ebenfalls entfernen, sonst scheitert er bei jedem Speichern erneut
+      const gone = hardErrors.filter(e => e.gone && (e.op.type === 'patch' || e.op.type === 'replace_list'));
+      if (gone.length) {
+        gone.forEach(({ op }) => dropEverywhere(op.type === 'patch' ? op.table + ':' + op.id : 'contacts:' + op.parentId));
+        hardErrors.forEach(e => { if (e.gone) e.error = 'Dieser Eintrag wurde inzwischen von jemand anderem gelöscht.'; });
+        rerenderOpenViews(true);
+      }
       // Konflikt (jemand hat dasselbe Feld inzwischen geaendert): Server-Wert gewinnt, NUR fuer dieses Feld
       if (conflicts.length) {
         const wrapper = currentStateSnapshot();
@@ -1912,8 +1964,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
         });
         renderBoard(true);
         if (settingsConflict && typeof renderSettings === 'function' && document.getElementById('settings-view')) renderSettings();
-        if (openCardId) { const fc = state.cards.find(c => c.id === openCardId); if (fc) { renderCardSections(fc); renderShowDates(fc); } }
-        else if (openCityName) { renderCitySections(); }
+        rerenderOpenViews(true);
       }
       lastSaveOutcome = conflicts.length ? { ok: false, message: 'Nicht gespeichert: inzwischen von anderer Stelle geändert – der aktuelle Wert wird angezeigt.' }
         : hardErrors.length ? { ok: false, message: 'Nicht gespeichert: ' + hardErrors[0].error } : { ok: true, message: '' };
@@ -1928,8 +1979,6 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
         showSaveToast('✓ Gespeichert');
       }
       lastSaveFailed = false;
-      scheduleAutoSync(); // CalDAV/CardDAV erst NACH dem Speichern abgleichen
-      if (pendingRemoteRefresh && !hasUnsavedChanges()) { pendingRemoteRefresh = false; refetchAndMerge(); }
       if (debugMode) debugLog('Speichern abgeschlossen.', { dauerMs: Date.now() - debugStart, operationen: ops.length, fehler: errors.length });
     } catch (e) {
       lastSaveFailed = true;
@@ -1937,7 +1986,8 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       setSyncStatus('error', e.message);
       showSaveToast('Speichern fehlgeschlagen: ' + e.message + ' – deine Eingabe bleibt erhalten, bitte erneut auf Speichern klicken.', true);
     } finally {
-      saveInFlight = false;
+      saveInFlight = false; stateEpoch++;
+      processRemoteQueue();
       refreshEntityButtons();
       if (historyQueue.length) flushHistory();
     }
@@ -1945,7 +1995,18 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   // Einen einzelnen Eintrag speichern (Knopf / Enter / "Speichern" im Bearbeiten-Modus)
   function commitEntity(ent) {
     const key = ent.table + ':' + ent.obj.id;
-    return runSave(op => opOwner(op) === key && opNeedsButton(op), key);
+    const live = syncBuildIndex(currentStateSnapshot()).get(key);
+    if (!live) { showSaveToast('Dieser Eintrag wurde inzwischen von jemand anderem gelöscht.', true); rerenderOpenViews(true); return Promise.resolve(); }
+    const keys = new Set([key]);
+    // Verknuepfte Aufgabe eines Termins gehoert zum Termin und wird mit ihm gespeichert
+    if (ent.table === 'appointments' && ent.obj.linked_task_id) keys.add('checklist_items:' + ent.obj.linked_task_id);
+    return runSave(op => keys.has(opOwner(op)) && opNeedsButton(op), key);
+  }
+  function dropEverywhere(key) {
+    [currentStateSnapshot(), lastSyncedState].forEach(t => {
+      const e = t && syncBuildIndex(t).get(key);
+      if (e) { const i = e.parentList.indexOf(e.item); if (i >= 0) e.parentList.splice(i, 1); }
+    });
   }
   function applySettingLocal(field, value) {
     if (field === 'orgName') { orgName = value; refreshOrgName(); }
@@ -2020,7 +2081,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   // Gleiches Problem bei "Speichern" in Bearbeiten-Zeilen: Mousedown nimmt dem Feld (z.B. Uhrzeit) den Fokus, dessen
   // change-Event baut die Zeile neu auf und der Klick geht ins Leere (zweiter Klick noetig). Daher: Fokus erst im Klick
   // loesen (Wert wird uebernommen), der Klick selbst bleibt erhalten.
-  const SAVE_ROW_SEL = '[data-done],[data-cf-done]';
+  const SAVE_ROW_SEL = '[data-done],[data-cf-done],[data-col-save]';
   document.addEventListener('mousedown', (e) => {
     if (e.target.closest && e.target.closest(SAVE_ROW_SEL)) e.preventDefault();
   }, true);
@@ -2036,11 +2097,6 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     clearTimeout(flushTimer);
     flushTimer = setTimeout(() => runSave(op => !opNeedsButton(op), 'sofort'), 40); // kurz genug fuer "sofort", bündelt aber Doppelklicks
   }
-  // Aus v1 uebrig: beim Oeffnen einer Detailseite wird nichts mehr im Hintergrund nachgeladen (WebSocket-Push genuegt)
-  async function quickRefreshCheck() { return false; }
-  async function performSave() { return commitAllButtonOps(); } // nur noch intern (z.B. vor dem Schliessen)
-
-  let pendingRemoteRefresh = false;
 
   // Ersetzt temporaere (client-seitig vergebene) IDs im LEBENDEN Zustand durch die echten,
   // vom Server zurueckgegebenen IDs - rekursiv durch den ganzen Baum, da eine neue ID an
@@ -2050,30 +2106,47 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       if (Array.isArray(obj)) { obj.forEach(rewrite); return; }
       if (obj && typeof obj === 'object') {
         if (idMap.has(obj.id)) obj.id = idMap.get(obj.id);
+        ['linked_task_id', 'mainContactId'].forEach(f => { if (idMap.has(obj[f])) obj[f] = idMap.get(obj[f]); });
         Object.values(obj).forEach(rewrite);
       }
     };
     rewrite(state.columns); rewrite(state.cards); rewrite(cityData);
     idMap.forEach((v, k) => tempIds.delete(k));
-    if (idMap.has(nextId)) { /* nextId wird v2 nicht mehr gebraucht - Server vergibt IDs */ }
+    if (idMap.has(openCardId)) openCardId = idMap.get(openCardId);
   }
 
-  // Holt den vollstaendigen Stand neu und uebernimmt NUR das, was lokal nicht gerade selbst
-  // in Bearbeitung ist (Basis-Schutz wie zuvor: aktiv getippte Felder werden nicht ueberschrieben).
-  // Offenes Detailfenster (Karte oder Stadt) nach einer Aenderung von aussen komplett auffrischen,
-  // inkl. der Bloecke Stadt/Platz/Platztyp, Adresse und Notizen (nur Anzeige, offene Eingaben bleiben).
-  function rerenderOpenViews() {
+  // Offenes Detailfenster nach einer Aenderung von aussen auffrischen. Solange dort ein Formular offen ist, bleibt es
+  // unangetastet stehen (viewStale) und wird direkt nach dem Speichern/Abbrechen aufgefrischt.
+  let viewStale = false;
+  function isEditingOpenView() {
+    const roots = openCardId ? ['card-sections-list', 'showdates-list'] : openCityName ? ['city-sections-list'] : [];
+    return roots.some(rid => {
+      const root = document.getElementById(rid), a = document.activeElement;
+      return (a && root.contains(a) && a.matches('input:not([type=checkbox]):not([type=file]), textarea, select'))
+        || !!root.querySelector('.contact-row, .appointment-row, .customfield-row, .showdate-row, .file-rename-input, .checklist-row .btn-confirm, .section-name-input:not([readonly]):not([disabled])');
+    });
+  }
+  function rerenderOpenViews(force) {
     try {
       if (openCardId) {
         const c = state.cards.find(x => x.id === openCardId);
-        if (!c) return;
-        refreshGroupView(c); refreshAddressView(c); refreshNotesView(c);
-        renderCardSections(c); renderCardHistory(c); renderShowDates(c);
+        if (!c) { showSaveToast('Dieser Platz wurde gerade von jemand anderem gelöscht.', true); closeModal(true); return; }
+        refreshGroupView(c); refreshAddressView(c); refreshNotesView(c); renderCardHistory(c);
+        if (!force && isEditingOpenView()) { viewStale = true; return; }
+        viewStale = false;
+        renderCardSections(c); renderShowDates(c);
       } else if (openCityName) {
-        renderCitySections(); renderCityPlaces(); renderCityHistory(openCityName);
+        if (!cityData[openCityName] && !state.cards.some(x => x.group_name === openCityName)) { showSaveToast('Diese Stadt wurde gerade von jemand anderem gelöscht.', true); closeCityModal(true); return; }
+        renderCityPlaces(); renderCityHistory(openCityName);
+        if (!force && isEditingOpenView()) { viewStale = true; return; }
+        viewStale = false;
+        renderCitySections();
       }
+      if (currentView === 'calendar') renderCalendar();
+      if (currentView === 'addressbook') renderAddressBook();
     } catch (e) { console.error(e); }
   }
+  setInterval(() => { if (viewStale && !isEditingOpenView()) rerenderOpenViews(); }, 500);
   // Umsortierungen anderer Nutzer (Drag&Drop) uebernehmen: Positionen setzen und die betroffenen Listen neu ordnen.
   function applyRemoteReorder(items) {
     let changed = false;
@@ -2089,23 +2162,80 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     });
     return changed;
   }
-  async function refetchAndMerge(force) {
-    // Ungespeicherte eigene Aenderungen duerfen nie durch einen Nachladevorgang verschwinden.
-    if (!force && hasUnsavedChanges()) { pendingRemoteRefresh = true; return; }
-    try {
-      const fresh = await apiCall('state');
-      // WICHTIG: apiCall('state') liefert den Zustand DIREKT zurueck (kein {data:...}-Umschlag
-      // wie frueher) - "fresh.data" war hier faelschlich immer "undefined", wodurch
-      // hydrateFromServerState() jedes Mal sofort (durch die eigene Sicherheitspruefung)
-      // abgebrochen ist, OHNE echte neue Daten zu uebernehmen. markSaved() lief danach
-      // trotzdem weiter und hat den (unveraendert gebliebenen) lokalen Stand als "bestaetigt"
-      // markiert - dieser Weg hat also nie wirklich aktualisiert, sondern nur so getan.
-      const ok = hydrateFromServerState(fresh);
-      if (ok) { markSaved(); renderBoard(true); rerenderOpenViews(); }
-    } catch (e) { /* naechster Versuch (WebSocket oder Fallback-Abgleich) holt es nach */ }
+  // ---------- Kompletten Stand nachladen ----------
+  // Darf jederzeit laufen: eigene ungespeicherte Aenderungen werden danach wieder obenauf gelegt (siehe applyFreshState).
+  // Aendert sich waehrend der Abfrage etwas (eigenes Speichern, Live-Nachricht), ist die Antwort evtl. schon veraltet und
+  // wird verworfen und neu geholt - so kann nie ein alter Stand einen neueren ueberschreiben.
+  let stateEpoch = 0;
+  let refetching = null, refetchAgain = false;
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  function refetchAndMerge() {
+    if (refetching) { refetchAgain = true; return refetching; }
+    refetching = (async () => {
+      try {
+        do {
+          refetchAgain = false;
+          let done = false;
+          for (let i = 0; i < 6 && !done; i++) {
+            while (saveInFlight) await sleep(50);
+            const epoch = stateEpoch;
+            const fresh = await apiCall('state');
+            if (saveInFlight || epoch !== stateEpoch) continue;
+            applyFreshState(fresh); done = true;
+          }
+          if (!done) setTimeout(refetchAndMerge, 1000);
+        } while (refetchAgain);
+      } catch (e) { debugWarn('Nachladen fehlgeschlagen:', e.message); /* der naechste Anlass (Neuverbindung, 30-s-Abgleich) holt es nach */ }
+      finally { refetching = null; }
+    })();
+    return refetching;
+  }
+  // Drei-Wege-Abgleich: neuer Serverstand + meine noch nicht gespeicherten Aenderungen. Hat jemand anders genau das Feld
+  // geaendert, das ich gerade bearbeite, bleibt mein Text stehen und der Server meldet beim Speichern den Konflikt.
+  function applyFreshState(fresh) {
+    if (!fresh || !fresh.columns) return false;
+    const ops = lastSyncedState ? currentDiff() : [];
+    const localCities = {};
+    ops.forEach(op => { if (op.type === 'create_city' && cityData[op.name]) localCities[op.name] = cityData[op.name]; });
+    if (!hydrateFromServerState(fresh)) return false;
+    markSaved();
+    dropTempItems(lastSyncedState);
+    Object.assign(cityData, localCities);
+    const live = syncBuildIndex(currentStateSnapshot()), base = syncBuildIndex(lastSyncedState);
+    const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    const copy = (v) => (v !== null && typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v);
+    ops.forEach(op => {
+      if (op.type === 'patch' || op.type === 'replace_list') {
+        const list = op.type === 'replace_list';
+        const key = list ? 'contacts:' + op.parentId : op.table + ':' + op.id;
+        const f = list ? (op.entity === 'contact_phone' ? 'phones' : 'emails') : op.field;
+        const l = live.get(key), b = base.get(key);
+        if (!l || !b) return;
+        const mine = list ? op.values : op.new_value;
+        if (same(b.item[f], mine)) return;
+        if (!same(b.item[f], op.expected_old)) b.item[f] = copy(op.expected_old);
+        l.item[f] = copy(mine);
+      } else if (op.type === 'delete') {
+        const l = live.get(op.table + ':' + op.id);
+        if (l) { const i = l.parentList.indexOf(l.item); if (i >= 0) l.parentList.splice(i, 1); }
+      } else if (op.type === 'delete_city') delete cityData[op.name];
+      else if (op.type === 'patch_settings') {
+        if (!same(lastSyncedState[op.field], op.expected_old) && !same(lastSyncedState[op.field], op.value)) lastSyncedState[op.field] = copy(op.expected_old);
+        applySettingLocal(op.field, copy(op.value));
+      }
+    });
+    refreshOrgName();
+    renderBoard(true); rerenderOpenViews();
+    return true;
+  }
+  // Noch nie gespeicherte Eintraege gehoeren nicht in den Basisstand
+  function dropTempItems(node) {
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i--) if (node[i] && isTempId(node[i].id)) node.splice(i, 1);
+      node.forEach(dropTempItems);
+    } else if (node && typeof node === 'object') Object.values(node).forEach(dropTempItems);
   }
 
-  let saveTimer = null;
   // Keine lokale Sicherung/Wiederherstellung mehr: Sitzungen sind lesend, nur der gerade bearbeitete Eintrag
   // ist schreibend. Alte Sicherungen aus frueheren Paketen werden verworfen.
   try { localStorage.removeItem('eventorg_local_backup_v2'); localStorage.removeItem('eventorg_pending_edits_v3'); } catch (e) {}
@@ -2173,7 +2303,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     [...requestedLocks].forEach(k => {
       if (wanted.has(k) || releaseTimers.has(k)) return;
       // kleine Schonfrist, damit kurzes Wechseln zwischen Feldern desselben Eintrags nichts freigibt
-      releaseTimers.set(k, setTimeout(() => { releaseTimers.delete(k); requestedLocks.delete(k); wsSend({ type: 'unlock', key: k }); }, 1500));
+      releaseTimers.set(k, setTimeout(() => { releaseTimers.delete(k); requestedLocks.delete(k); wsSend({ type: 'unlock', key: k }); }, 400));
     });
   }
   setInterval(() => { if (requestedLocks.size) wsSend({ type: 'beat' }); }, 25000);
@@ -2237,7 +2367,10 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       host.classList.toggle('ent-dirty', !!dirty && !lockedByOther);
     });
     syncLocks(wanted);
-    if (!saveInFlight && !lastSaveFailed) setSyncStatus(hasUnsavedChanges() ? 'pending' : 'idle');
+    if (!saveInFlight) {
+      if (wsDown()) setSyncStatus('error', 'Änderungen anderer kommen verzögert an');
+      else if (!lastSaveFailed) setSyncStatus('idle');
+    }
   }
   let refreshEntTimer = null;
   function refreshEntityButtonsSoon() { clearTimeout(refreshEntTimer); refreshEntTimer = setTimeout(refreshEntityButtons, 120); }
@@ -2260,134 +2393,123 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     const host = e.target.closest && e.target.closest('[data-ent-el]');
     if (host && host.__ent) { const ent = host.__ent; setTimeout(() => { host.__typing = false; commitEntity(ent); }, 60); }
   }, true);
-  // "Tippt gerade" = Cursor in einem Feld UND (in den letzten 4 s getippt ODER Inhalt veraendert). Ein bloss angeklicktes,
-  // unveraendertes Feld haelt Aenderungen anderer Nutzer nicht mehr auf.
-  let lastTypedAt = 0;
-  document.addEventListener('input', () => { lastTypedAt = Date.now(); }, true);
-  function isActivelyTyping() {
-    const active = document.activeElement;
-    if (!(active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA'))) return false;
-    if (active.readOnly) return false;
-    return (Date.now() - lastTypedAt < 4000) || active.value !== active.defaultValue;
-  }
-
-  // ---------- WebSocket: sofortige Aktualisierung, statt in Abstaenden nachzufragen ----------
-  // Ersetzt den periodischen Abfrage-Mechanismus aus v1 (dort noetig, weil auf normalem
-  // PHP-Webhosting kein echtes Push moeglich war - siehe fruehere Recherche zu Trello). Im
-  // eigenen Docker-Aufbau steht dafuer ein kleiner, dauerhaft laufender WebSocket-Dienst zur
-  // Verfuegung (siehe ws/server.js). Ein reduzierter Alle-30-Sekunden-Fallback-Abgleich
-  // bleibt trotzdem bestehen - falls die WebSocket-Verbindung mal kurz weg ist (z.B. Laptop
-  // aus dem Standby), damit nie laenger als 30s ein veralteter Stand angezeigt wird.
-  let wsSocket = null;
-  let wsReconnectDelay = 1000;
+  // ---------- WebSocket: Aenderungen anderer Nutzer sofort uebernehmen ----------
+  // Es gibt immer hoechstens EINE Verbindung. Nach jeder (Wieder-)Verbindung wird einmal der komplette Stand geholt, weil
+  // Nachrichten aus der Zwischenzeit verloren sind. Ohne Verbindung wird alle 30 s nachgefragt und oben ein Hinweis gezeigt.
+  let wsSocket = null, wsReconnectTimer = null, wsReconnectDelay = 1000, wsLostSince = 0, wsHadConnection = false;
   function connectWebSocket() {
+    clearTimeout(wsReconnectTimer);
+    if (wsSocket && wsSocket.readyState <= 1) return; // verbindet gerade oder steht schon
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = proto + '//' + location.host + '/ws'; // gleicher Host/Port wie die App (Apache leitet /ws an den ws-Container)
-    try {
-      wsSocket = new WebSocket(wsUrl);
-    } catch (e) {
-      scheduleWsReconnect();
-      return;
-    }
-    wsSocket.addEventListener('open', async () => {
-      wsReconnectDelay = 1000;
-      debugLog('WebSocket verbunden.');
-      // Anmeldung am WebSocket-Dienst mit kurzlebigem Token aus der App-Sitzung
-      myConn = null; lockTable.clear(); draftTable.clear(); requestedLocks.clear();
+    let sock;
+    try { sock = new WebSocket(proto + '//' + location.host + '/ws'); } // gleicher Host/Port wie die App (Apache leitet /ws weiter)
+    catch (e) { wsLost(); return; }
+    wsSocket = sock;
+    sock.addEventListener('open', async () => {
       try {
-        const t = await apiCall('ws_token');
-        if (wsSocket && wsSocket.readyState === 1) wsSocket.send(JSON.stringify({ type: 'hello', token: t.token }));
-      } catch (e) { debugWarn('WebSocket-Anmeldung fehlgeschlagen:', e.message); }
+        const t = await apiCall('ws_token'); // kurzlebiges Token aus der App-Sitzung
+        if (sock.readyState === 1) sock.send(JSON.stringify({ type: 'hello', token: t.token }));
+      } catch (e) { debugWarn('WebSocket-Anmeldung fehlgeschlagen:', e.message); sock.close(); }
     });
-    wsSocket.addEventListener('message', async (event) => {
-      try { if (handleLockMessage(JSON.parse(event.data))) return; } catch (e) { return; }
-      if (saveInFlight || isActivelyTyping()) {
-        // Nicht verwerfen, sondern kurz zurueckstellen - sonst koennte genau die Aenderung,
-        // auf die gerade gewartet wird, verloren gehen, weil sie waehrend des Tippens ankam.
-        setTimeout(() => wsSocket.dispatchEvent(new MessageEvent('message', { data: event.data })), 500);
-        return;
+    sock.addEventListener('message', (event) => {
+      if (sock !== wsSocket) return;
+      let m;
+      try { m = JSON.parse(event.data); } catch (e) { return; }
+      if (m.type === 'hello_ok') {
+        wsReconnectDelay = 1000; wsLostSince = 0;
+        if (wsHadConnection) refetchAndMerge();
+        wsHadConnection = true;
       }
-      let message;
-      try { message = JSON.parse(event.data); } catch (e) { return; }
-      if (message.type === 'patch_settings') {
-        // Einstellungen sind reine Werte auf oberster Ebene (orgName, syncConfig, ...),
-        // nicht Teil des Karten-/Staedte-Baums - deshalb hier direkt zugewiesen statt ueber
-        // syncApplyIncoming (das kennt nur Tabellenzeilen mit einer id).
-        const f = message.payload.field;
-        if (f === 'orgName') { orgName = message.payload.value; refreshOrgName(); }
-        else if (f === 'portfolioLink') portfolioLink = message.payload.value;
-        else if (f === 'mailTemplate') mailTemplate = message.payload.value;
-        else if (f === 'sortMode') sortMode = message.payload.value;
-        else if (f === 'auditLogEnabled') auditLogEnabled = message.payload.value;
-        else if (f === 'syncConfig') {
-          // Der Wert wird hier absichtlich NICHT mitgeschickt (siehe api.php) - Zugangsdaten
-          // sollen nicht ungeprueft an alle Browser verteilt werden. Nur bei Admins (die es
-          // ohnehin sehen duerfen) den echten, aktuellen Stand gezielt nachladen.
-          if (currentUserRole === 'admin') refetchAndMerge();
-        }
-        if (lastSyncedState) {
-          // Basis mitfuehren, sonst wuerde der Wert als eigene ungespeicherte Aenderung gelten
-          const sf = message.payload.field;
-          if (sf !== 'syncConfig') lastSyncedState[sf] = message.payload.value;
-        }
-        return;
-      }
-      if (message.type === 'history') { applyRemoteHistory(message.payload); return; }
-      if (message.type === 'reorder') {
-        if (applyRemoteReorder(message.payload.items)) { renderBoard(true); rerenderOpenViews(); }
-        return;
-      }
-      const wrapper = currentStateSnapshot();
-      const idx = syncBuildIndex(wrapper);
-      // Gleiche Nachricht auch auf die Basis (zuletzt gespeicherter Stand) anwenden, damit
-      // eigene ungespeicherte Aenderungen NICHT als "gespeichert" markiert und NICHT
-      // ueberschrieben werden: bei einem Patch auf ein Feld, das ich selbst gerade geaendert
-      // habe, bleibt mein Wert stehen und beim Speichern meldet der Server den Konflikt.
-      let result;
-      if (lastSyncedState && message.type === 'patch') {
-        const baseIdx = syncBuildIndex(lastSyncedState);
-        const be = baseIdx.get(message.payload.table + ':' + message.payload.id);
-        const le = idx.get(message.payload.table + ':' + message.payload.id);
-        const f = message.payload.field;
-        const locallyChanged = be && le && JSON.stringify(be.item[f]) !== JSON.stringify(le.item[f]);
-        // Eigene, noch ungespeicherte Aenderung an GENAU diesem Feld: Basisstand NICHT anfassen,
-        // damit der Server beim Speichern einen echten Konflikt meldet (statt still zu ueberschreiben).
-        if (be && !locallyChanged) be.item[f] = message.payload.value;
-        result = locallyChanged ? false : syncApplyIncoming(wrapper, idx, message);
-      } else if (lastSyncedState && (message.type === 'delete' || message.type === 'delete_city' || message.type === 'create_city' || message.type === 'replace_list')) {
-        syncApplyIncoming(lastSyncedState, syncBuildIndex(lastSyncedState), message);
-        result = syncApplyIncoming(wrapper, idx, message);
-      } else {
-        result = syncApplyIncoming(wrapper, idx, message);
-      }
-      if (result === 'needs_full_resync') {
-        await refetchAndMerge(); // wartet automatisch bis zum naechsten Speichern, falls ich ungespeicherte Aenderungen habe
-      } else if (result === true) {
-        renderBoard(true);
-        rerenderOpenViews();
-      }
+      if (handleLockMessage(m)) return;
+      remoteQueue.push(m);
+      processRemoteQueue();
     });
-    wsSocket.addEventListener('close', scheduleWsReconnect);
-    wsSocket.addEventListener('error', () => { try { wsSocket.close(); } catch (e) {} });
+    sock.addEventListener('close', () => { if (sock === wsSocket) wsLost(); });
+    sock.addEventListener('error', () => { try { sock.close(); } catch (e) {} });
   }
-  function scheduleWsReconnect() {
-    setTimeout(connectWebSocket, wsReconnectDelay);
-    wsReconnectDelay = Math.min(wsReconnectDelay * 2, 30000); // exponentiell, bis max. 30s
+  function wsLost() {
+    wsSocket = null; myConn = null;
+    lockTable.clear(); draftTable.clear(); requestedLocks.clear(); // Sperren gelten nur mit Verbindung
+    if (!wsLostSince) wsLostSince = Date.now();
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = setTimeout(connectWebSocket, wsReconnectDelay);
+    wsReconnectDelay = Math.min(wsReconnectDelay * 2, 30000);
   }
-  // Fallback-Abgleich, falls die WebSocket-Verbindung gerade nicht steht (siehe Kommentar
-  // oben) - bewusst deutlich seltener als in v1, da hier nur ein Sicherheitsnetz noetig ist,
-  // nicht mehr der primaere Mechanismus.
-  // (30s-Fallback-Abgleich entfernt: im manuellen Speichermodus gibt es keine Hintergrundlaeufe.)
-  window.addEventListener('online', () => { connectWebSocket(); });
-  window.addEventListener('offline', () => setSyncStatus('error', 'Keine Internetverbindung'));
-  document.addEventListener('visibilitychange', async () => {
-    if (document.visibilityState !== 'visible') return;
-    if (!wsSocket || wsSocket.readyState !== WebSocket.OPEN) connectWebSocket();
-    // Einmaliges Aufholen beim Zurueckkehren in den Tab (nur wenn nichts Ungespeichertes da ist).
-    if (!hasUnsavedChanges() && !isActivelyTyping()) await refetchAndMerge();
+  const wsDown = () => wsLostSince > 0 && Date.now() - wsLostSince > 4000;
+  setInterval(() => { if (appStarted && wsLostSince && document.visibilityState === 'visible') refetchAndMerge(); }, 30000);
+
+  // Nachrichten strikt in der Reihenfolge ihres Eintreffens anwenden; waehrend eines eigenen Speichervorgangs warten sie.
+  const remoteQueue = [];
+  function processRemoteQueue() {
+    if (saveInFlight || !remoteQueue.length || lastSyncedState === null) return;
+    let changed = false, resync = false;
+    while (remoteQueue.length) {
+      const res = applyRemoteMessage(remoteQueue.shift());
+      if (res === 'resync') resync = true; else if (res) changed = true;
+    }
+    stateEpoch++;
+    if (changed) { renderBoard(true); rerenderOpenViews(); }
+    if (resync) refetchAndMerge();
+  }
+  function applyRemoteMessage(message) {
+    const p = message.payload || {};
+    const live = currentStateSnapshot(), base = lastSyncedState;
+    const eq = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    const copy = (v) => (v !== null && typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v);
+    switch (message.type) {
+      case 'history': applyRemoteHistory(p); return false;
+      case 'reorder': return applyRemoteReorder(p.items);
+      case 'create': return 'resync';
+      case 'dav_synced': {
+        const ids = new Set(p.ids);
+        [live, base].forEach(t => syncBuildIndex(t).forEach((e, key) => { if (key.startsWith(p.table + ':') && ids.has(e.item.id)) e.item.synced_ts = p.at; }));
+        return true;
+      }
+      case 'patch_settings': {
+        // Zugangsdaten werden nie mitgeschickt (siehe api.php) - Admins holen sie gezielt nach
+        if (p.field === 'syncConfig') return currentUserRole === 'admin' ? 'resync' : false;
+        const mine = !eq(live[p.field], base[p.field]);
+        if (mine) return false; // eigener ungespeicherter Wert bleibt stehen, der Server meldet dann den Konflikt
+        base[p.field] = p.value; applySettingLocal(p.field, p.value);
+        return p.field === 'sortMode';
+      }
+      case 'patch': case 'replace_list': {
+        const list = message.type === 'replace_list';
+        const key = list ? 'contacts:' + p.parent_id : p.table + ':' + p.id;
+        const f = list ? (p.entity === 'contact_phone' ? 'phones' : 'emails') : p.field;
+        const value = list ? p.values : p.value;
+        const l = syncBuildIndex(live).get(key), b = syncBuildIndex(base).get(key);
+        if (!l || !b) return false; // kenne ich noch nicht - kommt mit dem naechsten Nachladen
+        const clean = (v) => (list ? (v || []).filter(x => x !== '') : v);
+        const mine = !eq(clean(l.item[f]), clean(b.item[f]));
+        // Habe ich genau dieses Feld selbst geaendert (und anders), bleibt mein Text stehen und die Basis alt:
+        // beim Speichern meldet der Server dann einen echten Konflikt, statt dass still etwas verschwindet.
+        if (mine && !eq(clean(l.item[f]), value)) return false;
+        b.item[f] = copy(value);
+        if (eq(clean(l.item[f]), value)) return false;
+        l.item[f] = copy(value);
+        return true;
+      }
+      case 'rename_city':
+        if (openCityName === p.old) { openCityName = p.new; document.getElementById('city-modal-title').textContent = p.new; }
+        historyQueue.forEach(h => { if (h.kind === 'city' && h.owner === p.old) h.owner = p.new; });
+        [live, base].forEach(t => syncApplyIncoming(t, new Map(), message));
+        return true;
+      default: {
+        syncApplyIncoming(base, syncBuildIndex(base), message);
+        return syncApplyIncoming(live, syncBuildIndex(live), message);
+      }
+    }
+  }
+  window.addEventListener('online', () => { wsReconnectDelay = 1000; if (appStarted) { connectWebSocket(); refetchAndMerge(); } });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || !appStarted) return;
+    wsReconnectDelay = 1000;
+    connectWebSocket();
+    refetchAndMerge(); // beim Zurueckkehren in den Tab einmal aufholen
   });
   window.addEventListener('beforeunload', (event) => {
-    if (!hasUnsavedChanges()) return;
+    if (!hasUnsavedChanges() && !openBlockEdits().length) return;
     event.preventDefault();
     event.returnValue = '';
     // Anders als in v1 kein "letzter Rettungsversuch per fetch(keepalive)" mehr - eine
@@ -2396,39 +2518,6 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     // Verlassen der Seite nicht serioes garantieren. Die Warnung oben
     // sind hier die eigentliche Absicherung.
   });
-
-  // ---------- CalDAV/CardDAV-Automatik ----------
-  let caldavAutoTimer = null, carddavAutoTimer = null;
-  function scheduleAutoSync() {
-    // Auf 1500ms verkuerzt (vorher 8000ms aus v1 uebernommen, wo Netzwerk-Latenz zu einem
-    // fremden Server eine Rolle spielte) - im eigenen Docker-Aufbau, oft auf demselben
-    // Server wie der DAV-Dienst, ist die eigentliche Uebertragung praktisch verzoegerungsfrei.
-    // Die kurze Wartezeit bleibt trotzdem bestehen, um mehrere schnelle Aenderungen (z.B.
-    // Name, Telefon, E-Mail desselben Kontakts kurz hintereinander) in einem Abgleich zu
-    // buendeln, statt bei jeder einzelnen Aenderung den kompletten Kontakt-/Terminbestand
-    // neu durchzugehen.
-    if (syncConfig.caldav.interval === 'instant' && syncConfig.caldav.url) {
-      clearTimeout(caldavAutoTimer);
-      caldavAutoTimer = setTimeout(() => runAutoSync('sync_caldav'), 1500);
-    }
-    if (syncConfig.carddav.interval === 'instant' && syncConfig.carddav.url) {
-      clearTimeout(carddavAutoTimer);
-      carddavAutoTimer = setTimeout(() => runAutoSync('sync_carddav'), 1500);
-    }
-  }
-  // Der Sync-Lauf selbst aendert Zeilen direkt in der Datenbank (UID, Zeitstempel,
-  // Pruefsumme) - der lokale Zustand kennt diese Aktualisierungen noch nicht, deshalb nach
-  // einem erfolgreichen Lauf einmal gezielt nachladen (wie beim WebSocket-Fallback), statt
-  // wie in v1 den kompletten zurueckgegebenen Zustand zu uebernehmen.
-  async function runAutoSync(action) {
-    try {
-      const result = await apiCall(action, { method: 'POST', body: { quick: true } });
-      if (result.ok === false) { debugWarn(action + ' fehlgeschlagen:', result.error); return; }
-      if (debugMode) debugLog(action + ' abgeschlossen.', { synchronisiert: result.synced, fehlgeschlagen: result.failed, uebersprungen: result.skipped });
-      if (result.errors && result.errors.length) debugWarn(action + ': Fehler bei einzelnen Eintraegen:', result.errors);
-      if (!hasUnsavedChanges() && !isActivelyTyping()) await refetchAndMerge();
-    } catch (e) { /* naechster Versuch kommt spaetestens beim naechsten Intervall/der naechsten Aenderung */ }
-  }
 
   // ---------- Enter bestaetigt jedes Feld und springt zum naechsten ----------
   // Global statt an jedem einzelnen Feld: damit greift's ueberall, auch bei kuenftig neu
@@ -2464,12 +2553,20 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     }
   });
 
-  // ---------- Beispieldaten (nur im Speicher, kein Backend) ----------
-  let nextId = 1000;
+  // ---------- Zustand ----------
+  // Vorlaeufige IDs sind NEGATIV: sie koennen nie mit echten Datenbank-IDs zusammenstossen, egal wie viele es werden.
+  let nextId = -1;
   const tempIds = new Set(); // lokal vergebene, noch nicht vom Server bestaetigte IDs
-  const id = () => { const n = nextId++; tempIds.add(n); return n; };
+  const id = () => { const n = nextId--; tempIds.add(n); return n; };
 
-  function todayStr() { return new Date().toISOString().slice(0, 10); }
+  // Lokale Zeit als "YYYY-MM-DD HH:MM". Nicht toISOString() benutzen: das liefert UTC, also 1-2 Stunden (oder einen Tag) daneben.
+  function toLocalStr(d) {
+    const z = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`;
+  }
+  const parseLocal = (v) => new Date(String(v).replace(' ', 'T'));
+  const addMinutes = (v, min) => { const d = parseLocal(v); d.setMinutes(d.getMinutes() + min); return toLocalStr(d); };
+  function todayStr() { return toLocalStr(new Date()).slice(0, 10); }
   // Erkennt Freitext-Uhrzeiteingaben und formt sie zu "HH:MM":
   // "14" -> "14:00", "1430" -> "14:30", "163" -> "16:30" (2-stellige Stunde, Minuten mit Null aufgefuellt)
   function smartParseTime(raw, fallback) {
@@ -2483,6 +2580,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     if (!digits) return fallback || '';
     let hour, minute;
     if (digits.length <= 2) { hour = parseInt(digits, 10); minute = 0; }
+    else if (digits.length === 3 && parseInt(digits.slice(0, 2), 10) > 23) { hour = parseInt(digits[0], 10); minute = parseInt(digits.slice(1), 10); } // "930" -> 09:30
     else if (digits.length === 3) { hour = parseInt(digits.slice(0, 2), 10); minute = parseInt(digits.slice(2, 3), 10) * 10; }
     else { hour = parseInt(digits.slice(0, 2), 10); minute = parseInt(digits.slice(2, 4), 10); }
     if (isNaN(hour)) hour = 0;
@@ -2502,144 +2600,11 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     });
     return input;
   }
-  // Sammelt alle DAV-UIDs aus einer/mehreren Sektionen ein, damit beim Loeschen einer
-  // ganzen Sektion/Karte auch deren bereits synchronisierte Kontakte/Termine vom Server
-  // mit entfernt werden (nicht nur beim Loeschen einzelner Eintraege).
-  function enqueueDavDeletionsForSections(sections) {
-    (sections || []).forEach(sec => {
-      (sec.contacts || []).forEach(c => { if (c.carddav_uid) pendingCarddavDeletions.push(c.carddav_uid); });
-      (sec.appointments || []).forEach(a => { if (a.caldav_uid) pendingCaldavDeletions.push(a.caldav_uid); });
-    });
-  }
   function defaultSection(name) {
     return { id: id(), name: name || 'Neue Sektion', _justCreated: true, locked: false, contacts: [], checklist: [], appointments: [], files: [], customFields: [] };
   }
 
-  const state = {
-    columns: [
-      { id: 1, title: 'Angefragt', position: 0, color: '#4a5568' },
-      { id: 2, title: 'In Verhandlung', position: 1, color: '#8a6d1d' },
-      { id: 3, title: 'Zugesagt', position: 2, color: '#1f7a5c' },
-      { id: 4, title: 'Abgesagt', position: 3, color: '#8a3242' },
-    ],
-    cards: [
-      {
-        id: id(), column_id: 3, group_name: 'Wiesbaden', subgroup_name: 'Festplatz', position: 0,
-        address_plz: '65189', address_city: 'Wiesbaden', bundeslandOverride: null,
-        createdAt: Date.now() - 20 * 86400000, updatedAt: Date.now() - 1 * 86400000,
-        title: 'Festplatz Wiesbaden – Stunt-Show Herbst',
-        description: 'Platz für 2 Tage inkl. Auf-/Abbau reserviert. Ordnungsamt-Auflagen beachten.',
-        show_dates: [
-          { id: id(), mode: 'range', date: '2026-10-02', end_date: '2026-10-03', label: 'Show-Wochenende' },
-        ],
-        sections: [
-          {
-            id: id(), name: 'Genehmigung & Vor-Ort',
-            contacts: [
-              { id: id(), name: 'Herr Bauer', role: 'Platzverwaltung', phone: '0611 123456', email: 'bauer@wiesbaden.de', notes: 'Erreichbar Mo–Do 9–15 Uhr' },
-            ],
-            checklist: [
-              { id: id(), text: 'Genehmigung Ordnungsamt eingereicht', done: true },
-              { id: id(), text: 'Stromanschluss bestätigt', done: true },
-              { id: id(), text: 'Kaution überwiesen', done: false },
-            ],
-            appointments: [
-              { id: id(), title: 'Vor-Ort-Termin mit Platzverwaltung', start_at: '2026-09-14 10:00', end_at: '2026-09-14 11:00', notes: 'Aufbau-Abnahme', caldav_synced_at: '2026-08-30 09:12' },
-            ],
-            files: [],
-          },
-        ],
-      },
-      {
-        id: id(), column_id: 2, group_name: 'Wiesbaden', subgroup_name: 'REWE-Parkplatz', position: 0,
-        address_plz: '65183', address_city: 'Wiesbaden', bundeslandOverride: null,
-        createdAt: Date.now() - 15 * 86400000, updatedAt: Date.now() - 3 * 86400000,
-        title: 'REWE Parkplatz Biebrich',
-        description: 'Warten auf Rückmeldung Filialleitung wegen Wochenendnutzung.',
-        show_dates: [],
-        sections: [
-          {
-            id: id(), name: 'Anfrage & Kontakt',
-            contacts: [
-              { id: id(), name: 'Frau Klein', role: 'Filialleitung REWE Biebrich', phone: '0611 998877', email: '', notes: '' },
-            ],
-            checklist: [
-              { id: id(), text: 'Anfrage per Mail gestellt', done: true },
-              { id: id(), text: 'Rückruf abwarten', done: false },
-            ],
-            appointments: [], files: [],
-          },
-        ],
-      },
-      {
-        id: id(), column_id: 1, group_name: 'Wiesbaden', subgroup_name: 'Kaufland-Parkplatz', position: 0,
-        address_plz: '65191', address_city: 'Wiesbaden', bundeslandOverride: null,
-        createdAt: Date.now() - 5 * 86400000, updatedAt: Date.now() - 5 * 86400000,
-        title: 'Kaufland Parkplatz Erbenheim',
-        description: '',
-        show_dates: [],
-        sections: [
-          { id: id(), name: 'Erstkontakt', contacts: [], checklist: [{ id: id(), text: 'Erstkontakt herstellen', done: false }], appointments: [], files: [] },
-        ],
-      },
-      {
-        id: id(), column_id: 3, group_name: 'Mainz', subgroup_name: 'Messeplatz', position: 1,
-        address_plz: '55116', address_city: 'Mainz', bundeslandOverride: null,
-        createdAt: Date.now() - 25 * 86400000, updatedAt: Date.now() - 2 * 86400000,
-        title: 'Messeplatz Mainz – Frühjahrsshow',
-        description: 'Zusage liegt schriftlich vor.',
-        show_dates: [
-          { id: id(), mode: 'exact', dates: ['2026-10-02', '2026-10-03', '2026-10-04'], label: 'Show Tage 1–3' },
-        ],
-        sections: [
-          {
-            id: id(), name: 'Vertrag & Sicherheit',
-            contacts: [
-              { id: id(), name: 'Herr Weiß', role: 'Messe Mainz GmbH', phone: '06131 55443', email: 'weiss@messe-mainz.de', notes: 'Bevorzugt Kontakt per E-Mail' },
-              { id: id(), name: 'Frau Alt', role: 'Sicherheitsbeauftragte', phone: '06131 55490', email: '', notes: '' },
-            ],
-            checklist: [
-              { id: id(), text: 'Vertrag unterschrieben', done: true },
-              { id: id(), text: 'Sicherheitskonzept eingereicht', done: true },
-              { id: id(), text: 'Bühnenplan final abgestimmt', done: false },
-            ],
-            appointments: [
-              { id: id(), title: 'Begehung mit Sicherheitsbeauftragter', start_at: '2026-09-05 14:00', end_at: '2026-09-05 15:30', notes: '', caldav_synced_at: '2026-08-29 16:40' },
-            ],
-            files: [],
-          },
-          { id: id(), name: 'Logistik', contacts: [], checklist: [], appointments: [], files: [] },
-        ],
-      },
-      {
-        id: id(), column_id: 4, group_name: 'Frankfurt', subgroup_name: 'Festplatz Nord', position: 0,
-        address_plz: '60438', address_city: 'Frankfurt am Main', bundeslandOverride: null,
-        createdAt: Date.now() - 30 * 86400000, updatedAt: Date.now() - 10 * 86400000,
-        title: 'Festplatz Nord – abgesagt wegen Bauarbeiten',
-        description: 'Stadt hat Fläche kurzfristig gesperrt, für nächstes Jahr neu anfragen.',
-        show_dates: [],
-        sections: [
-          { id: id(), name: 'Kontakt Bauamt', contacts: [{ id: id(), name: 'Herr Nowak', role: 'Bauamt', phone: '069 212 000', email: '', notes: '' }], checklist: [], appointments: [], files: [] },
-        ],
-      },
-      {
-        id: id(), column_id: 2, group_name: 'Frankfurt', subgroup_name: 'Kaufland-Parkplatz', position: 1,
-        address_plz: '65929', address_city: 'Frankfurt am Main', bundeslandOverride: null,
-        createdAt: Date.now() - 8 * 86400000, updatedAt: Date.now() - 4 * 86400000,
-        title: 'Kaufland Parkplatz Höchst',
-        description: 'Zentrale muss noch zustimmen.',
-        show_dates: [],
-        sections: [
-          {
-            id: id(), name: 'Anfrage',
-            contacts: [{ id: id(), name: 'Herr Yilmaz', role: 'Filialleitung', phone: '069 33221 10', email: 'yilmaz@kaufland-hoechst.de', notes: '' }],
-            checklist: [{ id: id(), text: 'Anfrage an Zentrale weitergeleitet', done: true }],
-            appointments: [], files: [],
-          },
-        ],
-      },
-    ],
-  };
+  const state = { columns: [], cards: [] }; // kommt vollstaendig vom Server
 
   let openCardId = null;
   let openCityName = null;
@@ -2709,13 +2674,6 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     try {
       for (let i = 0; i < historyQueue.length;) {
         const q = historyQueue[i];
-        if (q.kind === 'move') {
-          // Stadt-Chronik beim Umbenennen umhaengen - erst wenn die neue Stadt auf dem Server angelegt ist
-          if (!(lastSyncedState && lastSyncedState.cityData && lastSyncedState.cityData[q.to])) { i++; continue; }
-          try { await apiCall('move_city_history', { method: 'POST', body: { old: q.from, new: q.to } }); historyQueue.splice(i, 1); }
-          catch (e) { if (++q.tries >= 5) historyQueue.splice(i, 1); else i++; }
-          continue;
-        }
         const entityId = q.kind === 'card' ? q.owner.id : q.owner;
         // Karte noch nicht gespeichert (lokale ID) -> spaeter nochmal versuchen
         if (q.kind === 'card' ? tempIds.has(entityId) : !(lastSyncedState && lastSyncedState.cityData && lastSyncedState.cityData[entityId])) { i++; continue; }
@@ -2918,70 +2876,20 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   let addressbookSearch = '';
   const collapsedFolders = new Set();
   let pendingCityFolders = []; // Städte, die per "+ Stadt" angelegt wurden, aber noch keinen Platz haben
-  // UIDs geloeschter Termine/Kontakte, die beim naechsten Sync auch vom DAV-Server entfernt
-  // werden muessen (sonst blieben sie dort als Karteileichen stehen)
-  let pendingCaldavDeletions = [];
-  let pendingCarddavDeletions = [];
   const addingPlaceKeys = new Set(); // welche Ordner gerade das Inline-Eingabefeld "+ Platz hinzufügen" zeigen
   const folderKey = (colId, city) => colId + '|' + city;
 
   const cityData = {};
-  (function seedCityData() {
-    cityData['Wiesbaden'] = {
-      sections: [
-        {
-          id: id(), name: 'Ordnungsamt Wiesbaden',
-          contacts: [
-            { id: id(), name: 'Frau Roth', role: 'Ordnungsamt Wiesbaden (zentral)', phone: '0611 310000', email: 'roth@wiesbaden.de', notes: 'Zuständig für alle Sondernutzungen im Stadtgebiet' },
-          ],
-          checklist: [
-            { id: id(), text: 'Jahresübersicht aller Standorte an Ordnungsamt schicken', done: false },
-            { id: id(), text: 'Lärmschutzauflagen 2026 prüfen', done: false },
-          ],
-          appointments: [], files: [],
-        },
-      ],
-    };
-  })();
   function getCityData(city, columnId) {
     if (!cityData[city]) cityData[city] = { sections: [], column_id: columnId ?? null };
     return cityData[city];
   }
-  // Stadt umbenennen (Tippfehler korrigieren oder zwei Städte zusammenführen). Zieht Plätze,
-  // stadteigene Sektionen/Kontakte/Termine und die Chronik sauber mit um - und merkt
-  // alte, bereits synchronisierte Eintraege zum Loeschen vor, weil deren Server-ID vom
-  // Stadtnamen mit abhaengt (sonst blieben sie unter dem alten Namen als Karteileichen
-  // liegen, sobald sie unter dem neuen Namen neu angelegt werden).
-  function renameCity(oldName, newName) {
-    newName = newName.trim();
-    if (!newName || newName === oldName) return;
-    state.cards.forEach(c => { if (c.group_name === oldName) c.group_name = newName; });
-    pendingCityFolders.forEach(p => { if (p.name === oldName) p.name = newName; });
-    const oldData = cityData[oldName];
-    if (oldData) {
-      enqueueDavDeletionsForSections(oldData.sections);
-      if (cityData[newName]) {
-        cityData[newName].sections = [...(cityData[newName].sections || []), ...(oldData.sections || [])];
-        cityData[newName].history = [...(oldData.history || []), ...(cityData[newName].history || [])];
-      } else {
-        cityData[newName] = oldData;
-      }
-      delete cityData[oldName];
-    }
-    historyQueue.forEach(q => { if (q.kind === 'city' && q.owner === oldName) q.owner = newName; });
-    historyQueue.push({ kind: 'move', from: oldName, to: newName, tries: 0 });
-    logCityHistoryFor(newName, `Stadt umbenannt: "${oldName}" → "${newName}"`);
+  // Gibt es die Stadt schon (evtl. in anderer Schreibweise), gilt die vorhandene - fuer die Datenbank ist das derselbe Name.
+  function canonicalCity(name) {
+    const n = name.trim();
+    const known = [...new Set([...Object.keys(cityData), ...state.cards.map(c => c.group_name)])];
+    return known.find(k => k === n) || known.find(k => k.localeCompare(n, 'de', { sensitivity: 'base' }) === 0) || n;
   }
-  // Absichtlich vorsichtig: eine Stadt OHNE Platz ist seit der Spalten-Zuordnung ein
-  // legitimer, dauerhafter Zustand (siehe placelessHere in renderBoard) - nur Staedte ganz
-  // ohne jede Zuordnung (weder Karte noch column_id) waeren hier wirklich verwaist.
-  function cleanupUnusedCityData() {
-    const active = new Set(groupsWithSubgroups().keys());
-    Object.keys(cityData).forEach(city => {
-      if (!active.has(city) && cityData[city]?.column_id == null) delete cityData[city];
-    });
-  }
-
   function colorForGroup(name) {
     if (!name) return '#ffb020';
     let hash = 0;
@@ -3044,7 +2952,6 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }) + ' ' +
            d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
   }
-  function toLocalInputValue(dt) { return dt ? dt.replace(' ', 'T').slice(0, 16) : ''; }
   function fileIcon(ext) {
     if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg'].includes(ext)) return '🖼️';
     if (ext === 'pdf') return '📕';
@@ -3058,6 +2965,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   // kennt nur den Anzeigenamen) - stattdessen bei Bedarf direkt aus dem Namen abgeleitet.
   function fileExt(name) { return ((name || '').split('.').pop() || '').toLowerCase(); }
   function formatFileSize(bytes) {
+    if (bytes === null || bytes === undefined) return '';
     if (bytes < 1024) return bytes + ' B';
     if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' KB';
     return (bytes / 1024 / 1024).toFixed(1) + ' MB';
@@ -3069,7 +2977,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       let d = new Date(sd.date + 'T00:00:00');
       const end = new Date((sd.end_date || sd.date) + 'T00:00:00');
       let guard = 0;
-      while (d <= end && guard < 366) { days.push(d.toISOString().slice(0, 10)); d.setDate(d.getDate() + 1); guard++; }
+      while (d <= end && guard < 366) { days.push(toLocalStr(d).slice(0, 10)); d.setDate(d.getDate() + 1); guard++; }
       return days;
     }
     if (sd.mode === 'exact' || sd.mode === 'multi') return normalizeExactDates(sd).map(d => d.date).filter(Boolean);
@@ -3266,7 +3174,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       if (filterGroup && c.group_name !== filterGroup) return false;
       if (search) {
         const q = search.toLowerCase();
-        const contactNames = (c.sections || []).flatMap(s => s.contacts.map(x => x.name)).join(' ');
+        const contactNames = (c.sections || []).flatMap(s => s.contacts.map(x => `${x.vorname || ''} ${x.nachname || ''} ${x.role || ''}`)).join(' ');
         const hay = `${cardDisplayTitle(c)} ${contactNames}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
@@ -3290,10 +3198,23 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       }
       card.column_id = newColId;
     }
-    card.position = evt.newIndex;
+    // Reihenfolge des ganzen Ordners festhalten, nicht nur die der gezogenen Karte (sonst gibt es doppelte Positionen)
+    [...evt.to.querySelectorAll('.card')].forEach((el, i) => {
+      const c = state.cards.find(x => x.id === parseInt(el.dataset.cardId, 10));
+      if (c) c.position = i;
+    });
     renderBoard('immediate');
   }
 
+  // Stadt ohne Platz: steht in der Spalte, in der sie angelegt wurde. Gibt es die nicht (mehr), in der ersten - sonst waere sie
+  // unsichtbar und nicht mehr erreichbar.
+  function placelessColumn(name) {
+    if (state.cards.some(c => c.group_name === name)) return null;
+    const cid = cityData[name].column_id ?? null;
+    if (state.columns.some(c => c.id === cid)) return cid;
+    const first = state.columns.slice().sort((a, b) => a.position - b.position)[0];
+    return first ? first.id : null;
+  }
   function renderBoard(skipScheduleSave) {
     // Board-Neuaufbau verschieben, wenn der Nutzer gerade aktiv in ein Feld AUF DEM BOARD
     // tippt UND dieser Neuaufbau von einem HINTERGRUND-Vorgang ausgeloest wurde (Sync,
@@ -3370,7 +3291,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       // gelesen (nicht mehr aus dem rein lokalen pendingCityFolders), damit sie bei JEDEM
       // Browser sichtbar sind, nicht nur dem, der sie angelegt hat.
       const placelessHere = Object.keys(cityData)
-        .filter(name => !citiesHere.includes(name) && (cityData[name].column_id ?? null) === col.id)
+        .filter(name => !citiesHere.includes(name) && placelessColumn(name) === col.id)
         .sort();
 
       citiesHere.forEach(city => {
@@ -3439,10 +3360,10 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
           // Spalten-Zuordnung), den die Synchronisation als "neue Stadt" erkennt (siehe
           // syncDiffState) - cityData ist ab jetzt die alleinige Quelle fuer diese Stadt,
           // der lokale pendingCityFolders-Eintrag wird nicht mehr gebraucht.
-          getCityData(val, pending.column_id);
+          getCityData(canonicalCity(val), pending.column_id);
           pendingCityFolders = pendingCityFolders.filter(p => p.id !== pending.id);
           renderBoard('immediate');
-          logCityHistoryFor(val, 'Stadt erstellt');
+          logCityHistoryFor(canonicalCity(val), 'Stadt erstellt');
         };
         input.addEventListener('keydown', (e) => {
           if (e.key === 'Enter') { e.preventDefault(); confirmName(); }
@@ -3478,11 +3399,6 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
         folderEl.querySelector('.folder-delete-pending').addEventListener('click', () => {
           confirmDialog(`Stadt "${cityName}" wieder entfernen?`).then(ok => {
             if (!ok) return;
-            // Stadt-eigene Kontakte/Termine (nicht an einen bestimmten Platz gebunden)
-            // liegen unabhaengig in cityData - die muessen beim endgueltigen Entfernen
-            // der Stadt auch vom DAV-Server abgemeldet werden, sonst blieben sie dort
-            // als Karteileichen liegen.
-            enqueueDavDeletionsForSections(cityData[cityName]?.sections);
             delete cityData[cityName];
             renderBoard('immediate');
           });
@@ -3545,6 +3461,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       onEnd: () => {
         const order = [...board.querySelectorAll('.column')].map(el => parseInt(el.dataset.columnId, 10));
         order.forEach((colId, i) => { state.columns.find(c => c.id === colId).position = i; });
+        scheduleSave(true);
       },
     });
 
@@ -3568,8 +3485,8 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     board.querySelectorAll('[data-del-col]').forEach(btn => {
       btn.addEventListener('click', () => {
         const colId = parseInt(btn.dataset.delCol, 10);
-        if (state.cards.some(c => c.column_id === colId)) {
-          alert('Spalte enthält noch Anfragen – erst verschieben oder löschen.');
+        if (state.cards.some(c => c.column_id === colId) || Object.keys(cityData).some(n => placelessColumn(n) === colId)) {
+          alert('Spalte enthält noch Städte oder Plätze – erst verschieben oder löschen.');
           return;
         }
         confirmDialog('Diese Spalte wirklich löschen?').then(ok => {
@@ -3648,7 +3565,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
         ${nextAppt ? `<span>📅 ${formatDate(nextAppt.start_at)}</span>` : ''}
         ${showDates ? `<span>🎪 ${showDates}</span>` : ''}
         ${agg.files ? `<span>📎 ${agg.files}</span>` : ''}
-        ${card.mailSentAt ? `<span class="mailsent-badge" title="Serienmail gesendet">✉️ ${formatDateOnly(new Date(card.mailSentAt).toISOString().slice(0,10))}</span>` : ''}
+        ${card._mailSentAt ? `<span class="mailsent-badge" title="Serienmail gesendet">✉️ ${formatDateOnly(toLocalStr(new Date(card._mailSentAt)).slice(0, 10))}</span>` : ''}
       </div>
       ${pinnedFields.length || pinnedContacts.length || pinnedAppointments.length || pinnedShowDates.length ? `<div class="card-pinned-fields">
         ${pinnedFields.map(f => `<div class="card-pinned-field">📌 ${escapeHtml(f.name)}: ${escapeHtml(formatCustomFieldValue(f))}</div>`).join('')}
@@ -3971,21 +3888,6 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     applyHistoryPanelVisibility();
     showModal(modal);
     setAppBlurred(true);
-    // Direkt beim Oeffnen kurz nachschauen, ob's inzwischen (von einem anderen Geraet)
-    // einen neueren Stand gibt - nicht erst auf den naechsten periodischen Tick warten
-    // (bis zu 2,5s). Das Fenster ist ja schon mit dem lokalen Stand sofort offen (kein
-    // Warten fuer den Nutzer), im Hintergrund wird nur bei Bedarf nachgezogen.
-    quickRefreshCheck().then(changed => {
-      if (changed && openCardId === cardId) {
-        // Nicht mitten in eine gerade begonnene Eingabe reinfunken - kommt die Antwort
-        // ausgerechnet in dem kurzen Moment, wo der Nutzer schon zu tippen angefangen hat,
-        // lieber ueberspringen, der naechste periodische Abgleich (2,5s) holt das sonst nach.
-        const active = document.activeElement;
-        if (active && modal.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
-        const freshCard = state.cards.find(c => c.id === cardId);
-        if (freshCard) { renderCardSections(freshCard); renderCardHistory(freshCard); renderShowDates(freshCard); }
-      }
-    });
   }
   // Beim Schliessen einer Detailseite alle Elemente wieder sperren (Ansehen-Modus),
   // damit sie beim naechsten Oeffnen wieder uebersichtlich starten.
@@ -4016,9 +3918,36 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     const active = document.activeElement;
     if (active && container.contains(active) && typeof active.blur === 'function') active.blur();
   }
+  // Die Bloecke Stadt/Platz, Adresse und Notizen halten ihre Eingaben bis "Speichern" nur im Formular. Hier wird erkannt, ob dort
+  // noch etwas Ungespeichertes steht - sonst ginge es beim Schliessen ohne Rueckfrage verloren.
+  function openBlockEdits() {
+    const c = currentCard(); if (!c) return [];
+    const open = (elId) => !document.getElementById(elId).classList.contains('hidden');
+    const differs = (pairs) => pairs.some(([a, b]) => (a || '').trim() !== (b || '').trim());
+    const out = [];
+    if (open('notes-edit') && differs([[descInput.value, c.description]])) out.push('notes-save-btn');
+    if (open('address-edit') && differs([[streetInput.value, c.address_street], [plzInput.value, c.address_plz], [addrCityInput.value, c.address_city], [landInput.value, c.bundeslandOverride]])) out.push('address-done-btn');
+    if (open('group-edit') && differs([[groupInput.value, c.group_name], [subgroupInput.value, c.subgroup_name], [document.getElementById('card-placetype-input').value, c.placeType]])) out.push('group-done-btn');
+    return out;
+  }
+  // true = darf schliessen. Nach "Speichern" bleibt das Fenster offen, falls etwas nicht gespeichert werden konnte.
+  async function askAboutUnsaved() {
+    const blocks = openBlockEdits();
+    if (!hasButtonOps() && !blocks.length) return true;
+    const save = await confirmDialog('Es gibt ungespeicherte Eingaben.', { confirmLabel: 'Speichern', cancelLabel: 'Verwerfen', danger: false, ignoreBackdrop: true });
+    if (!save) { discardAllPending(); return true; }
+    blocks.forEach(b => document.getElementById(b).click());
+    await commitAllButtonOps();
+    return !hasButtonOps();
+  }
+  let closing = false;
   async function closeModal(skipGuard) {
+    if (closing) return;
     commitActiveInput(modal);
-    if (skipGuard !== true && hasButtonOps()) { if (await confirmDialog('Es gibt ungespeicherte Eingaben.', { confirmLabel: 'Speichern', cancelLabel: 'Verwerfen', danger: false, ignoreBackdrop: true })) await commitAllButtonOps(); else discardAllPending(); }
+    if (skipGuard !== true) {
+      closing = true;
+      try { if (!await askAboutUnsaved()) return; } finally { closing = false; }
+    }
     const card = state.cards.find(c => c.id === openCardId);
     if (card) {
       relockSections(card.sections);
@@ -4032,7 +3961,9 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     scheduleSave();
   }
   document.getElementById('close-modal-btn').addEventListener('click', closeModal);
-  modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+  let backdropDown = null;
+  document.addEventListener('mousedown', (e) => { backdropDown = e.target; }, true);
+  modal.addEventListener('click', (e) => { if (e.target === modal && backdropDown === modal) closeModal(); });
 
   function currentCard() { return state.cards.find(c => c.id === openCardId); }
 
@@ -4040,7 +3971,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   function moveCardGroup() {
     const card = currentCard();
     if (!card) return;
-    const g = groupInput.value.trim(), s = subgroupInput.value.trim();
+    const g = canonicalCity(groupInput.value), s = subgroupInput.value.trim();
     if (!g || !s) return;
     const newType = document.getElementById('card-placetype-input').value || null;
     if ((card.placeType || null) !== newType) { card.placeType = newType; logCardHistory(card, 'Platztyp geändert: ' + (newType || 'nicht festgelegt')); }
@@ -4073,13 +4004,8 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     confirmDialog('Diese Anfrage inkl. aller Sektionen (Ansprechpartner, Aufgaben, Termine, Dateien) wirklich löschen?').then(ok => {
       if (!ok) return;
       const deletedCard = state.cards.find(c => c.id === openCardId);
-      if (deletedCard) enqueueDavDeletionsForSections(deletedCard.sections);
       state.cards = state.cards.filter(c => c.id !== openCardId);
-      // Stadt soll auch bestehen bleiben, wenn dadurch ihr letzter Platz verschwindet -
-      // wird dann als leerer Ordner (Pending-Stadt) in derselben Spalte weitergefuehrt.
-      if (deletedCard && !state.cards.some(c => c.group_name === deletedCard.group_name)) {
-        pendingCityFolders.push({ id: id(), column_id: deletedCard.column_id, name: deletedCard.group_name, editing: false });
-      }
+      if (deletedCard) getCityData(deletedCard.group_name, deletedCard.column_id); // die Stadt selbst bleibt bestehen
       closeModal(true); // nach bestaetigtem Loeschen: Seite einfach schliessen, keine Rueckfrage
       renderBoard('immediate');
     });
@@ -4235,6 +4161,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       wrap.innerHTML = '';
       arr.forEach(item => {
         if (!editable()) item._editMode = false;
+        if (!item._editMode) delete item._snap; else if (item._snap === undefined) item._snap = item.text;
         const row = document.createElement('div');
         tagEnt(row, 'checklist_items', item);
         row.className = 'checklist-row' + (item.done ? ' done' : '');
@@ -4251,16 +4178,20 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
           });
           const textInput = row.querySelector('[type=text]');
           textInput.addEventListener('change', (e) => {
-            const oldText = item.text;
             item.text = e.target.value.trim(); onChange();
-            if (logFn && oldText !== item.text) logFn(`Aufgabe "${oldText}" umbenannt in "${item.text}"`);
           });
-          textInput.focus();
+          textInput.addEventListener('input', () => { item.text = textInput.value.trim(); });
+          if (!wrap.contains(document.activeElement)) textInput.focus();
           textInput.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') { e.preventDefault(); item.text = textInput.value.trim(); item._editMode = false; render(); onChange(); }
+            if (e.key === 'Enter') { e.preventDefault(); finishTask(); }
           });
           row.querySelector('.pin-toggle').addEventListener('click', () => { item.pinned = !item.pinned; render(); onChange(); });
-          row.querySelector('[data-done]').addEventListener('click', () => { item._editMode = false; render(); onChange(); });
+          const finishTask = () => {
+            const before = item._snap;
+            item.text = textInput.value.trim(); item._editMode = false; render(); onChange();
+            if (logFn && before !== item.text) logFn(before ? `Aufgabe "${before}" umbenannt in "${item.text}"` : `Aufgabe "${item.text}" hinzugefügt`);
+          };
+          row.querySelector('[data-done]').addEventListener('click', finishTask);
           row.querySelector('[data-del]').addEventListener('click', () => {
             confirmDialog('Diesen Punkt wirklich entfernen?').then(ok => {
               if (!ok) return;
@@ -4299,7 +4230,6 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     addBtn.onclick = () => {
       arr.push({ id: id(), text: '', done: false, pinned: false, _editMode: true });
       render(); onChange();
-      if (logFn) logFn('Aufgabe hinzugefügt');
       const inputs = wrap.querySelectorAll('.checklist-row input[type=text]');
       const last = inputs[inputs.length - 1];
       if (last) {
@@ -4397,6 +4327,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     return `Show-Termin geändert: ${fmt(sn)} → ${fmt(sd)}`;
   }
 
+  function syncLabel(x) { return x.synced_ts ? 'Synchronisiert: ' + formatDate(toLocalStr(new Date(x.synced_ts * 1000))) : 'Noch nicht synchronisiert'; }
   function apptSummaryLine(a) {
     return a.end_at ? `${formatDate(a.start_at)} – ${formatDate(a.end_at)}` : formatDate(a.start_at);
   }
@@ -4436,7 +4367,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
               ? `<div class="block"><div class="field-label-text">Ende</div><div data-dt-slot="end"></div></div>`
               : `<div class="block"><button type="button" class="btn-add" data-add-end style="margin-top:18px;">+ Enddatum</button></div>`}
             <textarea class="full" placeholder="Notizen" rows="2" data-f="notes">${escapeHtml(a.notes || '')}</textarea>
-            <div class="caldav-status">${a.caldav_synced_at ? 'Synchronisiert: ' + formatDate(a.caldav_synced_at) : 'Noch nicht synchronisiert'}</div>
+            <div class="caldav-status">${syncLabel(a)}</div>
             <div class="link-task-box full">
               <label>
                 <input type="checkbox" data-link-task ${a.create_task ? 'checked' : ''}>
@@ -4453,20 +4384,30 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
             // Waehrend des Tippens NUR den Wert uebernehmen (kein render()!) - sonst wuerde
             // die Zeile mitten in der Eingabe neu aufgebaut und der Fokus verloren gehen.
             // Beim Verlassen des Feldes (change) dann den vollen Refresh wie bisher.
-            const commitOnly = () => { a[inp.dataset.f] = inp.value.trim(); onChange(); };
-            inp.addEventListener('change', () => {
+            const later = debounce(onChange, 700);
+            inp.addEventListener('change', () => { a[inp.dataset.f] = inp.value.trim(); onChange(); });
+            inp.addEventListener('input', () => {
               a[inp.dataset.f] = inp.value.trim();
-              render(); onChange();
+              if (inp.dataset.f === 'title') row.querySelector('.link-task-box strong').textContent = `"${linkedTaskText(a)}"`;
+              later();
             });
-            inp.addEventListener('input', debounce(commitOnly, 700));
           });
           row.querySelector('[data-dt-slot="start"]').appendChild(makeDateTimeField(a.start_at, (val) => {
-            a.start_at = val; a.caldav_synced_at = new Date().toISOString().slice(0, 16).replace('T', ' ');
+            // Ende wandert mit dem Beginn mit, die Dauer bleibt gleich
+            if (a.end_at) {
+              const min = a.start_at ? Math.round((parseLocal(a.end_at) - parseLocal(a.start_at)) / 60000) : 60;
+              a.end_at = addMinutes(val, min > 0 ? min : 60);
+            }
+            a.start_at = val;
             render(); onChange();
           }));
           if (hasEnd) {
             row.querySelector('[data-dt-slot="end"]').appendChild(makeDateTimeField(a.end_at, (val) => {
-              a.end_at = val; a.caldav_synced_at = new Date().toISOString().slice(0, 16).replace('T', ' ');
+              if (a.start_at && parseLocal(val) <= parseLocal(a.start_at)) {
+                showSaveToast('Das Ende muss nach dem Beginn liegen – auf eine Stunde nach Beginn gesetzt.', true);
+                val = addMinutes(a.start_at, 60);
+              }
+              a.end_at = val;
               render(); onChange();
             }));
           }
@@ -4475,9 +4416,8 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
           titleInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); a._editMode = false; render(); onChange(); } });
           const addEndBtn = row.querySelector('[data-add-end]');
           if (addEndBtn) addEndBtn.addEventListener('click', () => {
-            const start = new Date(a.start_at.replace(' ', 'T'));
-            start.setHours(start.getHours() + 1);
-            a.end_at = start.toISOString().slice(0, 16).replace('T', ' ');
+            if (!a.start_at) a.start_at = todayStr() + ' 12:00';
+            a.end_at = addMinutes(a.start_at, 60);
             render();
           });
           const clearEndBtn = row.querySelector('[data-clear-end]');
@@ -4488,7 +4428,10 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
           }
           row.querySelector('[data-link-task]').addEventListener('change', (e) => toggleLinkedTask(a, e.target.checked));
           row.querySelector('[data-done]').addEventListener('click', () => {
-            const msg = describeApptChange(a._snap, a); delete a._snap;
+            const msg = describeApptChange(a._snap, a);
+            const linked = a.linked_task_id && sec.checklist.find(t => t.id === a.linked_task_id);
+            if (linked && a._snap && linked.text === linkedTaskText({ title: a._snap.title })) linked.text = linkedTaskText(a);
+            delete a._snap;
             a._editMode = false; a._dirty = true; render(); onChange();
             if (logFn && msg) logFn(msg);
           });
@@ -4499,7 +4442,6 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
                 const idx = sec.checklist.findIndex(t => t.id === a.linked_task_id);
                 if (idx > -1) sec.checklist.splice(idx, 1);
               }
-              if (a.caldav_uid) pendingCaldavDeletions.push(a.caldav_uid);
               const idx = arr.indexOf(a); if (idx > -1) arr.splice(idx, 1);
               if (refreshSection) refreshSection(); else render();
               onChange();
@@ -4515,7 +4457,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
             <div class="appointment-view-main">
               <div class="appointment-view-title">${escapeHtml(a.title)}</div>
               <div class="appointment-view-line">${escapeHtml(apptSummaryLine(a))}</div>
-              <div class="caldav-status">${a.caldav_synced_at ? 'Synchronisiert: ' + formatDate(a.caldav_synced_at) : 'Noch nicht synchronisiert'}</div>
+              <div class="caldav-status">${syncLabel(a)}</div>
             </div>
             ${pinnable ? `<button type="button" class="pin-toggle${a.pinned ? ' active' : ''}" data-pin title="Auf Kanban-Karte anzeigen">📌</button>` : ''}
             <button type="button" class="icon-btn-edit lock-hide" title="Bearbeiten">✏️</button>
@@ -4538,7 +4480,6 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
                 const idx = sec.checklist.findIndex(t => t.id === a.linked_task_id);
                 if (idx > -1) sec.checklist.splice(idx, 1);
               }
-              if (a.caldav_uid) pendingCaldavDeletions.push(a.caldav_uid);
               const idx = arr.indexOf(a); if (idx > -1) arr.splice(idx, 1);
               if (refreshSection) refreshSection(); else render();
               onChange();
@@ -4551,7 +4492,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     }
     addBtn.onclick = () => {
       const now = new Date(); now.setMinutes(0, 0, 0); now.setHours(now.getHours() + 1);
-      arr.push({ id: id(), title: '', start_at: now.toISOString().slice(0, 16).replace('T', ' '), end_at: null, notes: '', caldav_synced_at: null, create_task: false, linked_task_id: null, _editMode: true, _dirty: true });
+      arr.push({ id: id(), title: '', start_at: toLocalStr(now), end_at: null, notes: '', synced_ts: null, pinned: false, create_task: false, linked_task_id: null, _editMode: true, _dirty: true });
       render(); onChange();
       if (logFn) logFn('Termin hinzugefügt');
       const inputs = wrap.querySelectorAll('.appointment-row [data-f="title"]');
@@ -4608,6 +4549,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   // wie die anderen apiCall-Aufrufe auch - wirft nichts, damit der Aufrufer nicht extra
   // try/catch drumrum bauen muss.
   function uploadFileWithProgress(file, sectionId, onProgress) {
+    if (!sectionId) return Promise.resolve({ ok: false, error: 'Die Sektion konnte nicht gespeichert werden.' });
     return new Promise((resolve) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', 'api.php?action=upload_file');
@@ -4630,7 +4572,12 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       xhr.send(formData);
     });
   }
-  function setupFiles(wrap, uploadInput, arr, sectionId, onChange, logFn, editable) {
+  function setupFiles(wrap, uploadInput, arr, sec, onChange, logFn, editable) {
+    // Eine gerade erst angelegte Sektion muss vor dem Hochladen gespeichert sein (vorher gibt es sie auf dem Server nicht)
+    async function savedSectionId() {
+      if (isTempId(sec.id)) await runSave(op => !opNeedsButton(op), 'sofort');
+      return isTempId(sec.id) ? null : sec.id;
+    }
     const uploadLabel = uploadInput.closest('.file-upload-label');
     function render() {
       wrap.innerHTML = '';
@@ -4653,7 +4600,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
             const val = input.value.trim();
             if (val) {
               const oldName = f.name;
-              f.name = val + (f.ext ? '.' + f.ext : '');
+              f.name = val + (/\.[^.]+$/.exec(f.name) || [''])[0];
               if (oldName !== f.name && logFn) logFn(`Datei "${oldName}" umbenannt in "${f.name}"`);
             }
             f._renaming = false;
@@ -4671,7 +4618,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
         }
         const downloadHref = f.id ? `api.php?action=download_file&id=${f.id}&name=${encodeURIComponent(f.name)}` : null;
         row.innerHTML = `
-          <span class="file-icon">${fileIcon(f.ext)}</span>
+          <span class="file-icon">${fileIcon(f.ext || fileExt(f.name))}</span>
           <div class="file-info">
             ${downloadHref
               ? `<a class="file-name" href="#" data-preview title="${escapeHtml(f.name)} ansehen">${escapeHtml(f.name)}</a>`
@@ -4679,7 +4626,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
             ${f._uploading
               ? `<div class="file-size">${formatFileSize(f.size)} – wird hochgeladen (${f._uploadPercent ?? 0}%)</div>
                  <div class="upload-progress-track"><div class="upload-progress-fill" style="width:${f._uploadPercent ?? 0}%"></div></div>`
-              : `<div class="file-size">${formatFileSize(f.size)}${f.replacedAt ? ` · ersetzt am ${formatDateOnly(f.replacedAt)}` : ''}</div>`}
+              : `<div class="file-size">${formatFileSize(f.size)}</div>`}
           </div>
           <label class="icon-btn-edit file-replace-label lock-hide" title="Datei durch neue Version ersetzen (z.B. unterschriebene Fassung)" data-replace>🔄<input type="file" hidden></label>
           <button type="button" class="icon-btn-edit lock-hide" title="Datei umbenennen" data-rename>✏️</button>
@@ -4695,7 +4642,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
             if (!file) return;
             const oldFileId = f.id;
             f._uploading = true; f._uploadPercent = 0; render();
-            const result = await uploadFileWithProgress(file, sectionId, (percent) => {
+            const result = await uploadFileWithProgress(file, await savedSectionId(), (percent) => {
               f._uploadPercent = percent;
               const fill = wrap.querySelector(`[data-file-id="${f.id}"] .upload-progress-fill`);
               const label = wrap.querySelector(`[data-file-id="${f.id}"] .file-size`);
@@ -4708,13 +4655,11 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
               const withoutExt = f.name.replace(/\.[^.]+$/, '');
               f.name = withoutExt + '.' + fileExt(file.name);
               f.id = result.id; f.size = file.size;
-              f.replacedAt = new Date().toISOString().slice(0, 10);
               f._uploading = false;
               delete f._uploadPercent;
               if (logFn) logFn(`Datei "${f.name}" durch neue Version ersetzt`);
-              const headers = {};
-              if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
-              if (oldFileId) fetch('api.php?action=delete', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, credentials: 'same-origin', cache: 'no-store', body: JSON.stringify({ table: 'files', id: oldFileId }) }).catch(() => {});
+              f.ext = fileExt(file.name);
+              if (oldFileId) apiCall('delete', { method: 'POST', body: { table: 'files', id: oldFileId } }).catch(() => {}).then(refetchAndMerge);
             } else {
               f._uploading = false;
               delete f._uploadPercent;
@@ -4732,10 +4677,9 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
             const idx = arr.indexOf(f); if (idx > -1) arr.splice(idx, 1);
             render(); onChange();
             if (logFn) logFn(`Datei "${f.name}" entfernt`);
-            if (f.id) {
-              const headers = {};
-              if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
-              fetch('api.php?action=delete', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, credentials: 'same-origin', cache: 'no-store', body: JSON.stringify({ table: 'files', id: f.id }) }).catch(() => {});
+            if (f.id && !isTempId(f.id)) {
+              apiCall('delete', { method: 'POST', body: { table: 'files', id: f.id } })
+                .catch(e => showSaveToast('Datei nicht gelöscht: ' + e.message, true)).then(refetchAndMerge);
             }
           });
         });
@@ -4749,7 +4693,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
         const entry = { id: id(), name: file.name, size: file.size, _uploading: true, _uploadPercent: 0 };
         arr.push(entry);
         render();
-        const result = await uploadFileWithProgress(file, sectionId, (percent) => {
+        const result = await uploadFileWithProgress(file, await savedSectionId(), (percent) => {
           entry._uploadPercent = percent;
           // Nur den Fortschrittsbalken dieser einen Zeile aktualisieren, nicht die ganze
           // Liste neu aufbauen - das feuert bei einem Upload leicht ein paar Dutzend Mal
@@ -4766,7 +4710,8 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
           // scheduleSave() laufen lassen, sonst wuerde die Diff-Engine faelschlich versuchen,
           // dieselbe Datei ein zweites Mal anzulegen. Nur die echte, vom Server vergebene ID
           // uebernehmen, damit spaetere Loeschungen/Downloads die richtige Zeile treffen.
-          entry.id = result.id;
+          tempIds.delete(entry.id);
+          entry.id = result.id; entry.ext = fileExt(file.name);
           entry._uploading = false;
           delete entry._uploadPercent;
           if (logFn) logFn(`Datei "${file.name}" hochgeladen`);
@@ -4776,6 +4721,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
         }
         render(); onChange();
       }
+      refetchAndMerge(); // Basisstand kennt die neuen Dateien dann auch (Umbenennen funktioniert sofort)
     };
     render();
   }
@@ -4806,8 +4752,8 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       if (/^(herr|frau)\s+/i.test(rest)) rest = rest.replace(/^(herr|frau)\s+/i, '');
       c.vorname = c.vorname || '';
       c.nachname = c.nachname !== undefined ? c.nachname : rest;
-      c.name = `${c.vorname} ${c.nachname}`.trim();
     }
+    c.name = `${c.vorname || ''} ${c.nachname || ''}`.trim(); // nur fuer Anzeige/Suche, steht nicht in der Datenbank
   }
   function multiFieldHtml(label, values, fieldName, inputType) {
     return `
@@ -4829,6 +4775,8 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
         if (!editable()) c._editMode = false;
         if (!(editable() && c._editMode)) delete c._snap;
         if (editable() && c._editMode) {
+          if (!c.phones.length) c.phones.push('');
+          if (!c.emails.length) c.emails.push('');
           if (!c._snap) c._snap = contactSnap(c);
           const row = document.createElement('div');
           tagEnt(row, 'contacts', c);
@@ -4862,21 +4810,22 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
           row.querySelectorAll('[data-f]').forEach(inp => {
             const commit = () => {
               c[inp.dataset.f] = inp.value.trim();
-              if (inp.dataset.f === 'vorname' || inp.dataset.f === 'nachname') c.name = `${c.vorname || ''} ${c.nachname || ''}`.trim();
               onChange();
             };
             // "change" (Feld verlassen) UND zusaetzlich verzoegert waehrend des Tippens -
             // sonst geht ein eingegebener Wert verloren, wenn man vergisst, extra in ein
             // anderes Feld zu klicken, bevor man das Fenster schliesst.
             inp.addEventListener('change', commit);
-            inp.addEventListener('input', debounce(commit, 700));
+            const later = debounce(onChange, 700);
+            inp.addEventListener('input', () => { c[inp.dataset.f] = inp.value.trim(); later(); });
           });
           ['phones', 'emails'].forEach(fieldName => {
             const group = row.querySelector(`[data-field="${fieldName}"]`);
             group.querySelectorAll('input').forEach(inp => {
               const commit = () => { c[fieldName][parseInt(inp.dataset.idx, 10)] = inp.value.trim(); onChange(); };
               inp.addEventListener('change', commit);
-              inp.addEventListener('input', debounce(commit, 700));
+              const later = debounce(onChange, 700);
+              inp.addEventListener('input', () => { c[fieldName][parseInt(inp.dataset.idx, 10)] = inp.value.trim(); later(); });
             });
             group.querySelectorAll('[data-remove-idx]').forEach(btn => {
               btn.addEventListener('click', () => {
@@ -4900,7 +4849,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
             });
           });
           const nachnameInput = row.querySelector('[data-f="nachname"]');
-          nachnameInput.focus();
+          if (!wrap.contains(document.activeElement)) nachnameInput.focus();
           nachnameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); c._editMode = false; render(); onChange(); } });
           row.querySelector('[data-done]').addEventListener('click', () => {
             commitActiveInput(row);
@@ -4910,12 +4859,11 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
           });
           row.querySelector('[data-remove]').addEventListener('click', () => {
             commitActiveInput(row);
-            confirmDialog(`Ansprechpartner "${c.name}" wirklich entfernen?`).then(ok => {
+            confirmDialog(`Ansprechpartner "${contactNameSlot(c).main}" wirklich entfernen?`).then(ok => {
               if (!ok) return;
-              if (c.carddav_uid) pendingCarddavDeletions.push(c.carddav_uid);
               const idx = arr.indexOf(c); if (idx > -1) arr.splice(idx, 1);
               render(); onChange();
-              if (logFn) logFn(`Ansprechpartner "${c.name}" entfernt`);
+              if (logFn) logFn(`Ansprechpartner "${contactNameSlot(c).main}" entfernt`);
             });
           });
           wrap.appendChild(row);
@@ -4953,11 +4901,11 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
           // bei den Terminen weiter oben, gleicher Grund.
           card.querySelector('.contact-edit-btn').addEventListener('click', () => { c._editMode = true; render(); });
           card.querySelector('[data-remove-view]').addEventListener('click', () => {
-            confirmDialog(`Ansprechpartner "${c.name}" wirklich entfernen?`).then(ok => {
+            confirmDialog(`Ansprechpartner "${contactNameSlot(c).main}" wirklich entfernen?`).then(ok => {
               if (!ok) return;
               const idx = arr.indexOf(c); if (idx > -1) arr.splice(idx, 1);
               render(); onChange();
-              if (logFn) logFn(`Ansprechpartner "${c.name}" entfernt`);
+              if (logFn) logFn(`Ansprechpartner "${contactNameSlot(c).main}" entfernt`);
             });
           });
           wrap.appendChild(card);
@@ -5098,7 +5046,8 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
           const nameInput = row.querySelector('[data-cf-name]');
           const commitName = () => { f.name = nameInput.value.trim() || 'Neues Feld'; onChange(); };
           nameInput.addEventListener('change', commitName);
-          nameInput.addEventListener('input', debounce(commitName, 700));
+          const laterName = debounce(onChange, 700);
+          nameInput.addEventListener('input', () => { f.name = nameInput.value.trim(); laterName(); });
           nameInput.focus();
           nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); f._editMode = false; render(); onChange(); } });
           row.querySelector('[data-cf-type]').addEventListener('change', (e) => {
@@ -5118,7 +5067,8 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
             const valueEl = row.querySelector('[data-cf-value]');
             const commitValue = () => { f.value = f.type === 'boolean' ? valueEl.checked : valueEl.value; onChange(); };
             valueEl.addEventListener('change', commitValue);
-            if (f.type !== 'boolean') valueEl.addEventListener('input', debounce(commitValue, 700));
+            const laterValue = debounce(onChange, 700);
+            if (f.type !== 'boolean') valueEl.addEventListener('input', () => { f.value = valueEl.value; laterValue(); });
           }
           if (pinnable) {
             row.querySelector('[data-cf-pin]').addEventListener('click', () => { f.pinned = !f.pinned; render(); onChange(); });
@@ -5394,7 +5344,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       const fileSub = document.createElement('div'); fileSub.className = 'section-sub'; fileSub.dataset.empty = String(sec.files.length === 0);
       fileSub.innerHTML = `<h4>Dateien</h4><div class="stacked-list" data-role="files"></div><label class="btn-add lock-hide file-upload-label">+ Datei hochladen<input type="file" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx" hidden data-role-file-input></label>`;
       content.appendChild(fileSub);
-      setupFiles(fileSub.querySelector('[data-role="files"]'), fileSub.querySelector('[data-role-file-input]'), sec.files, sec.id, () => { onChange(); applyCollapse(); }, logFn, () => !sec.locked);
+      setupFiles(fileSub.querySelector('[data-role="files"]'), fileSub.querySelector('[data-role-file-input]'), sec.files, sec, () => { onChange(); applyCollapse(); }, logFn, () => !sec.locked);
 
       sec.customFields = sec.customFields || [];
       const cfSub = document.createElement('div'); cfSub.className = 'section-sub'; cfSub.dataset.empty = String(sec.customFields.length === 0);
@@ -5429,7 +5379,6 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
         set: (cid) => { card.mainContactId = cid; logCardHistory(card, 'Hauptkontakt geändert'); renderBoard(); },
       };
       const block = buildSectionBlock(sec, () => renderBoard(), () => {
-        enqueueDavDeletionsForSections([sec]);
         card.sections = card.sections.filter(s => s.id !== sec.id);
         renderCardSections(card); renderBoard();
       }, logFn, mainContactInfo, accordion, true);
@@ -5445,7 +5394,8 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   document.querySelector('[data-add="section"]').addEventListener('click', () => {
     const card = currentCard(); if (!card) return;
     card.sections = card.sections || [];
-    card.sections.push(defaultSection());
+    card.sections.forEach(x => { x._open = false; });
+    card.sections.push({ ...defaultSection(), _open: true });
     logCardHistory(card, 'Neue Sektion erstellt');
     renderCardSections(card);
     scheduleSave();
@@ -5470,24 +5420,14 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     applyHistoryPanelVisibility();
     showModal(cityModal);
     setAppBlurred(true);
-    // Wie bei openCard: sofort im Hintergrund nachschauen, statt auf den naechsten
-    // periodischen Tick zu warten, das Fenster ist ja schon sofort mit dem lokalen Stand da.
-    quickRefreshCheck().then(changed => {
-      if (changed && openCityName === city) {
-        const active = document.activeElement;
-        if (active && cityModal.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
-        const cardsNow = state.cards.filter(c => c.group_name === city);
-        document.getElementById('city-modal-sub').textContent =
-          `${cardsNow.length} Platz-Anfrage${cardsNow.length === 1 ? '' : 'n'} in dieser Stadt`;
-        renderCitySections();
-        renderCityPlaces();
-        renderCityHistory(city);
-      }
-    });
   }
   async function closeCityModal(skipGuard) {
+    if (closing) return;
     commitActiveInput(cityModal);
-    if (skipGuard !== true && hasButtonOps()) { if (await confirmDialog('Es gibt ungespeicherte Eingaben.', { confirmLabel: 'Speichern', cancelLabel: 'Verwerfen', danger: false, ignoreBackdrop: true })) await commitAllButtonOps(); else discardAllPending(); }
+    if (skipGuard !== true) {
+      closing = true;
+      try { if (!await askAboutUnsaved()) return; } finally { closing = false; }
+    }
     if (openCityName && cityData[openCityName]) relockSections(cityData[openCityName].sections);
     hideModal(cityModal);
     cityModal.querySelector('.modal').style.removeProperty('--modal-accent');
@@ -5497,24 +5437,28 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     scheduleSave();
   }
   document.getElementById('close-city-modal-btn').addEventListener('click', closeCityModal);
-  cityModal.addEventListener('click', (e) => { if (e.target === cityModal) closeCityModal(); });
-  document.getElementById('city-rename-btn').addEventListener('click', () => {
+  cityModal.addEventListener('click', (e) => { if (e.target === cityModal && backdropDown === cityModal) closeCityModal(); });
+  document.getElementById('city-rename-btn').addEventListener('click', async () => {
     if (!openCityName) return;
     const newName = prompt('Stadt umbenennen (fasst automatisch alle Plätze, stadteigenen Kontakte/Termine und die Chronik zusammen - falls der neue Name schon existiert, werden beide Städte zusammengeführt):', openCityName);
     if (newName === null) return;
     const trimmed = newName.trim();
     if (!trimmed || trimmed === openCityName) return;
     const oldName = openCityName;
-    renameCity(oldName, trimmed);
-    openCityName = trimmed;
-    document.getElementById('city-modal-title').textContent = trimmed;
-    const cards = state.cards.filter(c => c.group_name === trimmed);
+    // Erst offene Eingaben sichern, dann benennt der SERVER in einem Schritt um (nichts wird geloescht oder neu angelegt)
+    await commitAllButtonOps();
+    if (hasButtonOps()) return;
+    try {
+      const res = await apiCall('rename_city', { method: 'POST', body: { old: oldName, new: trimmed } });
+      applyRemoteMessage({ type: 'rename_city', payload: { old: oldName, new: res.name } });
+      stateEpoch++;
+      logCityHistoryFor(res.name, `Stadt umbenannt: "${oldName}" → "${res.name}"`);
+      showSaveToast(res.merged ? `✓ Mit „${res.name}“ zusammengeführt` : '✓ Umbenannt');
+    } catch (e) { showSaveToast('Nicht umbenannt: ' + e.message, true); }
+    const cards = state.cards.filter(c => c.group_name === openCityName);
     document.getElementById('city-modal-sub').textContent =
       `${cards.length} Platz-Anfrage${cards.length === 1 ? '' : 'n'} in dieser Stadt`;
-    renderCitySections();
-    renderCityPlaces();
-    renderCityHistory(trimmed);
-    renderBoard();
+    renderBoard(true); rerenderOpenViews(true);
   });
   document.getElementById('city-delete-btn').addEventListener('click', () => {
     if (!openCityName) return;
@@ -5526,12 +5470,8 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       : `Stadt "${cityName}" wirklich löschen?`;
     confirmDialog(warning).then(ok => {
       if (!ok) return;
-      // Bereits synchronisierte Kontakte/Termine (der Plaetze UND der Stadt selbst) zum
-      // Loeschen beim naechsten Sync vormerken, sonst blieben sie als Karteileichen liegen.
-      cityCards.forEach(card => enqueueDavDeletionsForSections(card.sections));
       state.cards = state.cards.filter(c => c.group_name !== cityName);
       if (cityData[cityName]) {
-        enqueueDavDeletionsForSections(cityData[cityName].sections);
         delete cityData[cityName];
       }
       pendingCityFolders = pendingCityFolders.filter(p => p.name !== cityName);
@@ -5555,7 +5495,6 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
         onRequestOpen: () => { blocks.forEach(b => { if (b.sec !== sec) { b.sec._open = false; b.el.collapseSection(); } }); },
       };
       const block = buildSectionBlock(sec, () => scheduleSave(), () => {
-        enqueueDavDeletionsForSections([sec]);
         data.sections = data.sections.filter(s => s.id !== sec.id);
         renderCitySections();
       }, logFn, null, accordion);
@@ -5571,7 +5510,8 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   document.querySelector('[data-city-add="section"]').addEventListener('click', () => {
     if (!openCityName) return;
     const data = getCityData(openCityName);
-    data.sections.push(defaultSection());
+    data.sections.forEach(x => { x._open = false; });
+    data.sections.push({ ...defaultSection(), _open: true });
     logCityHistoryFor(openCityName, 'Neue Sektion erstellt');
     renderCitySections();
     scheduleSave();
@@ -5593,7 +5533,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       row.innerHTML = `
         <span class="place-row-title">${escapeHtml(cardDisplayTitle(card))}</span>
         <span class="place-row-col">${escapeHtml(col ? col.title : '')}</span>`;
-      row.addEventListener('click', () => { closeCityModal(); openCard(card.id); });
+      row.addEventListener('click', async () => { await closeCityModal(); if (!openCityName) openCard(card.id); });
       wrap.appendChild(row);
     });
   }
@@ -5734,15 +5674,13 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     });
     if (opts.showInterval) {
       const label = document.createElement('label');
-      label.textContent = 'Wie oft synchronisieren';
+      label.textContent = 'Synchronisation';
       const select = document.createElement('select');
       select.innerHTML = `
         <option value="manual">Nur manuell ("Jetzt synchronisieren")</option>
-        <option value="instant">Automatisch (kurz nach Änderungen)</option>
-        <option value="15min">Alle 15 Minuten</option>
-        <option value="hourly">Stündlich</option>
-        <option value="daily">Täglich</option>`;
-      select.value = config.interval || 'manual';
+        <option value="instant">Automatisch (innerhalb weniger Sekunden)</option>`;
+      select.querySelector('option').textContent = 'Aus (nur per Knopf)';
+      select.value = config.interval && config.interval !== 'manual' ? 'instant' : 'manual';
       select.addEventListener('change', () => { config.interval = select.value; });
       label.appendChild(select);
       fieldsWrap.appendChild(label);
@@ -5753,18 +5691,18 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       const colWrap = document.createElement('div');
       colWrap.className = 'settings-fields';
       const colLabel = document.createElement('label');
-      colLabel.textContent = `Zu synchronisierende Spalten (nur ${opts.columnItemLabel || 'Einträge'} aus diesen Spalten werden abgeglichen; Stadt-Kontakte sind davon unabhängig immer dabei)`;
+      colLabel.textContent = `Zu synchronisierende Spalten (${opts.columnItemLabel || 'Einträge'} aus abgewählten Spalten werden vom Server entfernt; neue Spalten sind automatisch dabei, Einträge direkt an einer Stadt immer)`;
       const checks = document.createElement('div');
       checks.className = 'sync-column-checks';
-      config.syncColumns = config.syncColumns || state.columns.map(c => c.id);
+      config.excludedColumns = config.excludedColumns || [];
       state.columns.slice().sort((a, b) => a.position - b.position).forEach(col => {
         const item = document.createElement('label');
         item.className = 'sync-column-check-item';
         const cb = document.createElement('input');
-        cb.type = 'checkbox'; cb.checked = config.syncColumns.includes(col.id);
+        cb.type = 'checkbox'; cb.checked = !config.excludedColumns.includes(col.id);
         cb.addEventListener('change', () => {
-          if (cb.checked) { if (!config.syncColumns.includes(col.id)) config.syncColumns.push(col.id); }
-          else { config.syncColumns = config.syncColumns.filter(id2 => id2 !== col.id); }
+          config.excludedColumns = config.excludedColumns.filter(id2 => id2 !== col.id);
+          if (!cb.checked) config.excludedColumns.push(col.id);
         });
         item.appendChild(cb);
         item.appendChild(document.createTextNode(' ' + col.title));
@@ -5815,48 +5753,33 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     if (opts.showInterval) {
       const syncNowBtn = document.createElement('button');
       syncNowBtn.type = 'button'; syncNowBtn.className = 'btn-ghost'; syncNowBtn.textContent = 'Jetzt synchronisieren';
+      // Die App spricht nie selbst mit dem DAV-Server: der Knopf beauftragt den Sync-Dienst, hier wird nur der Stand abgefragt.
+      const showDavState = (st) => {
+        status.className = 'settings-status ' + (st.error || !st.alive ? 'fail' : st.last_ok ? 'ok' : '');
+        status.textContent = !st.alive ? '✗ Der Sync-Dienst (Container „sync“) läuft nicht.'
+          : st.error ? '✗ ' + st.error
+          : st.last_ok ? `✓ ${st.objects} Einträge auf dem Server · zuletzt geprüft ${formatDate(toLocalStr(new Date(st.last_ok * 1000)))}` : 'Noch nicht synchronisiert.';
+      };
+      apiCall('sync_status').then(all => { if (all[opts.testType] && liveConfig.url) showDavState(all[opts.testType]); }).catch(() => {});
       syncNowBtn.addEventListener('click', async () => {
-        status.className = 'settings-status';
-        status.textContent = 'Synchronisiere …';
+        syncNowBtn.disabled = true;
+        status.className = 'settings-status'; status.textContent = 'Synchronisiere …';
         try {
-          const result = await apiCall(opts.syncAction, { method: 'POST', body: {} });
-          if (!result.ok) throw new Error(result.error || 'Unbekannter Fehler.');
-          status.className = result.failed ? 'settings-status fail' : 'settings-status ok';
-          status.textContent = `${result.synced} synchronisiert${result.failed ? `, ${result.failed} fehlgeschlagen (${result.errors.slice(0, 2).join('; ')})` : ''}.`;
-          // Server hat caldav_uid/carddav_uid + Zeitstempel direkt in der Datenbank gesetzt -
-          // lokal nachziehen, damit der naechste Speichervorgang das nicht ungesehen
-          // ueberschreibt. Nur wenn gerade nichts eigenes Ungespeichertes aussteht.
-          if (!hasUnsavedChanges() && !isActivelyTyping()) {
-            debugLog('Manueller Sync: Stand nach dem Abgleich aktualisiert.');
-            await refetchAndMerge();
-          } else {
-            debugWarn('Manueller Sync: eigene ungespeicherte Aenderung steht aus, Uebernahme uebersprungen.');
+          await apiCall('sync_request', { method: 'POST', body: { type: opts.testType } });
+          let st;
+          for (let i = 0; i < 90; i++) {
+            await sleep(1000);
+            st = (await apiCall('sync_status'))[opts.testType];
+            if (!st.pending || !st.alive) break;
           }
+          showDavState(st);
+          if (!st.error && st.alive && !st.pending) status.textContent = `✓ ${st.synced} hochgeladen, ${st.deleted} gelöscht · ${st.objects} Einträge auf dem Server.`;
         } catch (e) {
-          status.className = 'settings-status fail';
-          status.textContent = 'Fehler: ' + e.message;
+          status.className = 'settings-status fail'; status.textContent = 'Fehler: ' + e.message;
         }
+        syncNowBtn.disabled = false;
       });
       actions.appendChild(syncNowBtn);
-
-      const reconcileBtn = document.createElement('button');
-      reconcileBtn.type = 'button'; reconcileBtn.className = 'btn-ghost'; reconcileBtn.textContent = 'Vollständig abgleichen';
-      reconcileBtn.title = 'Entfernt auf dem Server alles, was die App nicht mehr kennt (nur sinnvoll, wenn Kalender/Adressbuch dort ausschließlich für diese App genutzt werden)';
-      reconcileBtn.addEventListener('click', async () => {
-        if (!confirm('Entfernt auf dem Server alle Einträge, die diese App nicht mehr kennt. Nur fortfahren, wenn Kalender/Adressbuch dort ausschließlich für diese App verwendet werden. Fortfahren?')) return;
-        status.className = 'settings-status';
-        status.textContent = 'Gleiche vollständig ab …';
-        try {
-          const result = await apiCall(opts.reconcileAction, { method: 'POST', body: {} });
-          if (!result.ok) throw new Error(result.error || 'Unbekannter Fehler.');
-          status.className = result.failed ? 'settings-status fail' : 'settings-status ok';
-          status.textContent = `${result.checked} geprüft, ${result.deleted} entfernt${result.failed ? `, ${result.failed} fehlgeschlagen` : ''}.`;
-        } catch (e) {
-          status.className = 'settings-status fail';
-          status.textContent = 'Fehler: ' + e.message;
-        }
-      });
-      actions.appendChild(reconcileBtn);
     }
     actions.appendChild(status);
     section.appendChild(actions);
@@ -5899,7 +5822,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       refreshOrgName();
       await commitSettings(['orgName']);
       orgSection.querySelector('#org-name-input').value = orgName;
-      status.className = 'settings-status ok'; status.textContent = '✓ Gespeichert.';
+      status.className = 'settings-status ' + (lastSaveOutcome.ok ? 'ok' : 'fail'); status.textContent = lastSaveOutcome.ok ? '✓ Gespeichert.' : lastSaveOutcome.message;
     });
     orgSection.querySelector('#org-cancel-btn').addEventListener('click', () => {
       orgSection.querySelector('#org-name-input').value = lastSyncedState ? (lastSyncedState.orgName ?? orgName) : orgName;
@@ -5937,7 +5860,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
           { key: 'password', label: 'Passwort', type: 'password' },
           { key: 'calendarName', label: 'Kalendername (optional)', placeholder: 'z.B. Adrenalin-Arena' },
         ],
-        { testType: 'caldav', showInterval: true, showColumnSelect: true, syncAction: 'sync_caldav', reconcileAction: 'reconcile_caldav', columnItemLabel: 'Termine' }
+        { testType: 'caldav', showInterval: true, showColumnSelect: true, columnItemLabel: 'Termine' }
       );
 
       const carddavSection = buildSyncSection(
@@ -5950,7 +5873,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
           { key: 'password', label: 'Passwort', type: 'password' },
           { key: 'addressbookName', label: 'Adressbuch-Name (optional)', placeholder: 'z.B. Anfragen-Kontakte' },
         ],
-        { testType: 'carddav', showInterval: true, showColumnSelect: true, syncAction: 'sync_carddav', reconcileAction: 'reconcile_carddav', columnItemLabel: 'Kontakte' }
+        { testType: 'carddav', showInterval: true, showColumnSelect: true, columnItemLabel: 'Kontakte' }
       );
       groups.appendChild(buildSettingsGroup('Synchronisation (Kalender & Kontakte)', false, caldavSection, carddavSection));
     }
@@ -5992,7 +5915,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       mailTemplate = mmSection.querySelector('#mail-template-input').value;
       await commitSettings(['portfolioLink', 'mailTemplate']);
       const status = mmSection.querySelector('#mm-settings-status');
-      status.className = 'settings-status ok'; status.textContent = '✓ Gespeichert.';
+      status.className = 'settings-status ' + (lastSaveOutcome.ok ? 'ok' : 'fail'); status.textContent = lastSaveOutcome.ok ? '✓ Gespeichert.' : lastSaveOutcome.message;
     });
     mmSection.querySelector('#mm-settings-cancel-btn').addEventListener('click', () => {
       const base = lastSyncedState || {};
@@ -6043,12 +5966,13 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
         </label>
       </div>
       <div class="settings-row-actions" style="flex-wrap:wrap;gap:8px;margin-top:12px;">
-        <input type="text" id="audit-filter-entity-id" placeholder="Platz-ID / Stadtname / Einstellung..." style="flex:1;min-width:160px;">
+        <input type="text" id="audit-filter-entity-id" placeholder="ID / Stadtname / Benutzer …" style="flex:1;min-width:160px;">
         <select id="audit-filter-action" style="min-width:140px;">
           <option value="">Alle Arten</option>
           <option value="changed">Nur Änderungen</option>
           <option value="conflict">Nur Konflikte</option>
-          <option value="delete_conflict">Nur Lösch-Konflikte</option>
+          <option value="created">Nur Neuanlagen</option>
+          <option value="deleted">Nur Löschungen</option>
         </select>
         <button type="button" class="btn-secondary" id="audit-refresh-btn">Anzeigen</button>
       </div>
@@ -6058,38 +5982,30 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       resultBox.innerHTML = '<span class="hint">Lädt...</span>';
       const entityId = section.querySelector('#audit-filter-entity-id').value.trim();
       const actionType = section.querySelector('#audit-filter-action').value;
-      const params = new URLSearchParams({ action: 'audit_log', limit: '200' });
+      const params = new URLSearchParams({ limit: '200' });
       if (entityId) params.set('entity_id', entityId);
       if (actionType) params.set('action_type', actionType);
       try {
-        const headers = {};
-        if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
-        const res = await fetch('api.php?' + params.toString(), {
-          credentials: 'same-origin', cache: 'no-store', headers,
-        });
-        const data = await res.json();
-        if (!res.ok) { resultBox.innerHTML = `<span class="hint" style="color:#c0392b;">Fehler: ${(data && data.error) || res.status}</span>`; return; }
+        const data = await apiCall('audit_log&' + params.toString());
         const entries = data.entries || [];
         if (!entries.length) { resultBox.innerHTML = '<span class="hint">Keine Einträge gefunden.</span>'; return; }
         const rows = entries.map(e => `
           <tr>
-            <td style="white-space:nowrap;">${escapeHtml(e.created_at)}</td>
+            <td style="white-space:nowrap;">${escapeHtml(new Date(e.ts * 1000).toLocaleString('de-DE'))}</td>
             <td>${escapeHtml(e.username)}</td>
             <td>${escapeHtml(e.entity_type)} ${escapeHtml(e.entity_id)}</td>
             <td>${escapeHtml(e.field)}</td>
-            <td>${e.action === 'conflict' ? '⚠ Konflikt' : (e.action === 'delete_conflict' ? '⚠ Lösch-Konflikt' : 'Änderung')}</td>
+            <td>${{ conflict: '⚠ Konflikt', created: 'Neu', deleted: 'Gelöscht' }[e.action] || 'Änderung'}</td>
             <td>${escapeHtml(e.old_value ?? '')}</td>
             <td>${escapeHtml(e.new_value ?? '')}</td>
-            <td>${escapeHtml(e.kept_value ?? '')}</td>
-            <td>${escapeHtml(String(e.version))}</td>
           </tr>`).join('');
         resultBox.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:13px;">
           <thead><tr style="text-align:left;border-bottom:1px solid var(--border);">
-            <th>Zeit</th><th>Nutzer</th><th>Wo</th><th>Feld</th><th>Art</th><th>Alt</th><th>Versucht</th><th>Behalten</th><th>Ver.</th>
+            <th>Zeit</th><th>Nutzer</th><th>Wo</th><th>Feld</th><th>Art</th><th>Alt</th><th>Neu</th>
           </tr></thead>
           <tbody>${rows}</tbody></table>`;
       } catch (e) {
-        resultBox.innerHTML = `<span class="hint" style="color:#c0392b;">Netzwerkfehler: ${e.message}</span>`;
+        resultBox.innerHTML = `<span class="hint" style="color:#c0392b;">Fehler: ${escapeHtml(e.message)}</span>`;
       }
     }
     section.querySelector('#audit-refresh-btn').addEventListener('click', loadAuditLog);
@@ -6241,7 +6157,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     const all = collectAllContacts().filter(entry => {
       if (!addressbookSearch) return true;
       const q = addressbookSearch.toLowerCase();
-      return (entry.contact.name + ' ' + (entry.contact.role || '') + ' ' + entry.cityName + ' ' + (entry.place || '')).toLowerCase().includes(q);
+      return (contactDisplayName(entry.contact) + ' ' + (entry.contact.role || '') + ' ' + entry.cityName + ' ' + (entry.place || '')).toLowerCase().includes(q);
     });
 
     wrap.innerHTML = '';
@@ -6405,8 +6321,10 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     mmCards.forEach(card => mmIncludedIds.add(card.id));
     mmCards.forEach(card => {
       const contacts = allContactsForCard(card).filter(c => (c.emails || []).some(Boolean));
-      mmRecipients[card.id] = contacts.length === 1
-        ? { contact: contacts[0], name: contacts[0].name, email: contacts[0].emails.find(Boolean) }
+      // Hauptkontakt (Stern) zuerst, sonst der einzige mit E-Mail
+      const best = contacts.find(c => c.id === card.mainContactId) || (contacts.length === 1 ? contacts[0] : null);
+      mmRecipients[card.id] = best
+        ? { contact: best, name: contactDisplayName(best), email: best.emails.find(Boolean) }
         : { contact: null, name: '', email: '' };
     });
     renderMmCheckStep();
@@ -6431,7 +6349,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       const row = document.createElement('div');
       row.className = 'mm-check-row';
       const options = ['<option value="">– manuell eingeben –</option>']
-        .concat(contacts.map(c => `<option value="${c.id}" ${rec.contact && rec.contact.id === c.id ? 'selected' : ''}>${escapeHtml(c.name)} (${escapeHtml(c.emails.find(Boolean))})</option>`));
+        .concat(contacts.map(c => `<option value="${c.id}" ${rec.contact && rec.contact.id === c.id ? 'selected' : ''}>${escapeHtml(contactNameSlot(c).main)} (${escapeHtml(c.emails.find(Boolean))})</option>`));
       row.innerHTML = `
         <label class="mm-include-check"><input type="checkbox" data-mm-include ${mmIncludedIds.has(card.id) ? 'checked' : ''}> berücksichtigen</label>
         <div class="mm-title">${escapeHtml(cardDisplayTitle(card))}</div>
@@ -6453,7 +6371,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       }
       select.addEventListener('change', () => {
         const c = contacts.find(cc => String(cc.id) === select.value);
-        mmRecipients[card.id] = c ? { contact: c, name: c.name, email: c.emails.find(Boolean) } : { contact: null, name: nameInp.value.trim(), email: emailInp.value.trim() };
+        mmRecipients[card.id] = c ? { contact: c, name: contactDisplayName(c), email: c.emails.find(Boolean) } : { contact: null, name: nameInp.value.trim(), email: emailInp.value.trim() };
         nameInp.disabled = !!c; emailInp.disabled = !!c;
         refreshStatus();
       });
@@ -6499,12 +6417,12 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     const merged = buildMergedEmail(card, rec);
     main.innerHTML = `
       <div class="mm-preview-meta">
-        An: ${escapeHtml(rec.email || '(keine E-Mail hinterlegt)')} · Bcc: du selbst<br>
+        An: ${escapeHtml(rec.email || '(keine E-Mail hinterlegt)')} · Bcc: Absender-Adresse<br>
         Betreff: ${escapeHtml(merged.subject)}
       </div>
       ${merged.warnung ? `<div class="mm-preview-warn-box">⚠ ${escapeHtml(merged.warnung)}</div>` : ''}
       ${merged.html}
-      <div class="hint" style="margin-top:14px;">📎 Kalendereinladung (.ics) für den Zeitraum wird automatisch angehängt.</div>
+      ${(card.show_dates || []).length ? '<div class="hint" style="margin-top:14px;">📎 Kalendereinladung (.ics) mit den Show-Terminen wird automatisch angehängt.</div>' : ''}
     `;
   }
 
@@ -6528,11 +6446,13 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       const merged = buildMergedEmail(card, rec);
       sendBtn.textContent = `Sende ${i + 1}/${readyCards.length} …`;
       try {
-        await apiCall('send_mail', { method: 'POST', body: { to: rec.email, toName: rec.name || '', subject: merged.subject, html: merged.html } });
-        card.mailSentAt = Date.now();
+        await apiCall('send_mail', { method: 'POST', body: { to: rec.email, toName: rec.name || '', subject: merged.subject, html: merged.html, card_id: card.id } });
+        card._mailSentAt = Date.now();
         logCardHistory(card, `Serienmail gesendet an ${rec.email}`);
         const sec = ensureDefaultSection(card);
-        sec.checklist.push({ id: id(), text: 'Anfrage Mail versendet', done: true, pinned: false });
+        const task = { id: id(), text: 'Anfrage Mail versendet', done: true, pinned: false };
+        sec.checklist.push(task);
+        await commitEntity({ table: 'checklist_items', obj: task });
       } catch (e) {
         failCount++;
         logCardHistory(card, `Serienmail an ${rec.email} fehlgeschlagen: ${e.message}`);
@@ -6554,28 +6474,22 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   // Kopierschritt vorher) - das faellt beim ohnehin noetigen Umwandeln in Text mit an, statt
   // den kompletten, teils recht grossen Datenbestand bei JEDER Tastatureingabe zusaetzlich
   // einmal komplett zu kopieren.
-  const LOCAL_ONLY_FIELDS = ['_editMode', '_dirty', '_justCreated', '_open', '_renaming', 'editing', 'history']; // history: eigener Weg (add_history), nicht Teil des Abgleichs
   function stripLocalOnlyReplacer(key, value) {
-    return LOCAL_ONLY_FIELDS.includes(key) ? undefined : value;
-  }
-  function serializeState() {
-    return {
-      nextId, columns: state.columns, cards: state.cards, cityData, pendingCityFolders,
-      pendingCaldavDeletions, pendingCarddavDeletions,
-      orgName, portfolioLink, mailTemplate, syncConfig, sortMode, auditLogEnabled,
-    };
+    return isLocalOnlyKey(key) || key === 'history' ? undefined : value; // history: eigener Weg (add_history), nicht Teil des Abgleichs
   }
   function hydrateFromServerState(data) {
     if (!data || !data.columns) return false; // unvollstaendige/kaputte Antwort -> NICHT uebernehmen
-    (data.cards || []).forEach(c => { c.history = normalizeServerHistory(c.history); });
-    Object.values(data.cityData || {}).forEach(d => { d.history = normalizeServerHistory(d.history); });
+    // PHP liefert leere Zuordnungen als [] statt {}
+    const cities = Array.isArray(data.cityData) ? {} : (data.cityData || {});
+    (data.cards || []).forEach(c => {
+      c.history = normalizeServerHistory(c.history);
+      c.createdAt = Date.parse(String(c.created_at).replace(' ', 'T')) || 0;
+      c.updatedAt = Date.parse(String(c.updated_at).replace(' ', 'T')) || 0;
+    });
+    Object.values(cities).forEach(d => { d.history = normalizeServerHistory(d.history); });
     state.columns = deepMergeInPlace(state.columns, data.columns || []);
-    // Die gerade geoeffnete Karte/Stadt zusaetzlich schuetzen, auch wenn dort gerade kein
-    // einzelnes Feld im "Bearbeiten-Modus" steht - allein schon "ich schaue mir das gerade
-    // an" soll reichen, damit sie nicht lautlos aus der Ansicht verschwinden kann, falls sie
-    // von anderer Seite in der Zwischenzeit geloescht wurde.
-    state.cards = deepMergeInPlace(state.cards, data.cards || [], (card) => card && card.id === openCardId);
-    deepMergeInPlace(cityData, data.cityData || {}, (val, key) => key === openCityName);
+    state.cards = deepMergeInPlace(state.cards, data.cards || []);
+    deepMergeInPlace(cityData, cities);
     const s = data.settings || {};
     orgName = s.org_name || orgName;
     portfolioLink = s.portfolio_link || '';
@@ -6585,6 +6499,7 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
       catch (e) { /* Einstellung bleibt unveraendert, falls das mal kein gueltiges JSON war */ }
     }
     sortMode = s.sort_mode || 'manual';
+    document.getElementById('sort-select').value = sortMode;
     auditLogEnabled = !(s.audit_log_enabled === false || s.audit_log_enabled === 0);
     return true;
   }
@@ -6594,29 +6509,27 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
   const appShellEl = document.getElementById('app-shell');
 
   async function startApp() {
+    if (appStarted) { // nur neu angemeldet: Stand und Eingaben sind noch da
+      loginScreen.classList.add('hidden'); loginScreen.classList.remove('relogin');
+      connectWebSocket(); refetchAndMerge();
+      return;
+    }
     loginScreen.classList.add('hidden');
     appShellEl.classList.remove('hidden');
     try {
       const raw = await apiCall('state');
-      const ok = hydrateFromServerState(raw);
-      if (ok) {
-        markSaved();
-        setSyncStatus('idle');
-        // Pruefen, ob im Browser noch ein neuerer Stand aus einer frueheren Sitzung liegt,
-        // der beim Server nie angekommen ist (z.B. Tab abgestuerzt, Server war nicht
-        // erreichbar). Ueber die Diff-Engine verglichen statt reinem Text-Vergleich - zeigt
-        // damit auch inhaltlich (nicht nur zeichengenau) an, ob es echte Unterschiede gibt.
-      } else {
-        // Unvollstaendige/kaputte Antwort - bewusst NICHTS automatisch speichern (siehe
-        // performSave(): ohne lastSyncedState wird ohnehin nie gespeichert). Der Nutzer wird
-        // informiert statt dass stillschweigend versucht wird, das "clever" zu reparieren.
-        setSyncStatus('error', 'Zustand konnte nicht vollstaendig geladen werden - bitte Seite neu laden, bevor etwas geaendert wird.');
-      }
+      if (!hydrateFromServerState(raw)) throw new Error('unvollständige Antwort');
+      markSaved();
+      setSyncStatus('idle');
     } catch (e) {
-      setSyncStatus('error', 'Zustand konnte nicht geladen werden: ' + e.message);
+      // Ohne echten Stand nichts anzeigen und nichts speichern - einfach weiter versuchen
+      setSyncStatus('error', 'Daten konnten nicht geladen werden: ' + e.message);
+      setTimeout(startApp, 5000);
+      return;
     }
+    appStarted = true;
     connectWebSocket();
-    renderBoard();
+    renderBoard(true);
     refreshOrgName();
   }
 
@@ -6629,6 +6542,8 @@ a.file-name:hover { text-decoration: underline; color: var(--accent); }
     errEl.textContent = '';
     try {
       const data = await apiCall('login', { method: 'POST', body: { username, password, rememberMe } });
+      document.getElementById('login-password').value = '';
+      if (appStarted && data.username !== currentUsername) { location.reload(); return; } // anderer Nutzer: sauber neu starten
       csrfToken = data.csrf;
       currentUsername = data.username; currentFullName = data.fullName || data.username; currentUserRole = data.role;
       document.getElementById('current-username-display').textContent = currentFullName;
